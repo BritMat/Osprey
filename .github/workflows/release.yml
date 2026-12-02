@@ -20,7 +20,9 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: osprey, browser: bm-osprey }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: osprey.exe, browser: bm-osprey.exe }
           - { os: macos-latest, target: aarch64-apple-darwin, exe: osprey, browser: bm-osprey }
-          - { os: macos-13, target: x86_64-apple-darwin, exe: osprey, browser: bm-osprey }
+          # macos-13 was retired in December 2025. macos-15-intel is GitHub's
+          # last Intel Mac runner, supported until August 2027.
+          - { os: macos-15-intel, target: x86_64-apple-darwin, exe: osprey, browser: bm-osprey }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -47,7 +49,14 @@ jobs:
             tar czf "$name.tar.gz" "$name"
             echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
           fi
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          awk -v tag="## ${GITHUB_REF_NAME}" '$0==tag{on=1;next} /^## /{on=0} on' CHANGELOG.md > release-notes.md
+          echo "" >> release-notes.md
+          echo "Unsigned builds. Windows SmartScreen and macOS Gatekeeper will warn the first time you open them." >> release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.ASSET }}
+          body_path: release-notes.md
           generate_release_notes: true
