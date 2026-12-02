@@ -34,6 +34,17 @@ The old interface passes 7 of its 15 checks, the new one all 15.
 - Ctrl+J opens downloads, also from a page (`tab_shortcut` "downloads" in
   `main.rs`, `sniffer.js`). Escape closes the panel.
 
+Release pipeline, also on this branch:
+
+- Version 0.2.0 in `Cargo.toml`, `Cargo.lock` and `tauri.conf.json`.
+  `cargo metadata --locked` agrees with the lock file.
+- `release.yml`: the Intel Mac build ran on `macos-13`, which GitHub retired
+  on 4 Dec 2025, so that job could never start. Now `macos-15-intel`.
+  The release page takes its text from `CHANGELOG.md`.
+- `icons/icon.icns` made from `osprey/brand/osprey-1024.png` with Pillow.
+- CI has a new job that runs the interface checks and keeps the screenshots.
+- The release workflow has never run. It runs when a `v*` tag is made.
+
 Not tested: anything in the real app window. The preview changes and Ctrl+J
 from a page need a real stream and WebView2. The Rust change is one line and
 was not compiled here, CI compiles it.
