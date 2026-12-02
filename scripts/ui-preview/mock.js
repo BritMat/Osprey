@@ -1,0 +1,138 @@
+// A stand-in for the Tauri side of BM Osprey, so the real interface in
+// crates/osprey-app/ui can run in any browser with fake tabs, media and
+// downloads. Used by check.js, and handy for trying a look by hand: load
+// this script before ui/app.js (check.js does that for you).
+//
+// window.__osprey.emit(event, payload) sends an event as the app would.
+// window.__osprey.calls lists every command the interface sent.
+'use strict';
+(() => {
+  const handlers = {};
+  const callbacks = {};
+  let nextId = 1;
+  const calls = [];
+
+  const now = Math.floor(Date.now() / 1000);
+  const thumb = (a, b) => 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="160" height="90" fill="url(#g)"/><circle cx="118" cy="30" r="14" fill="#ffd27a" opacity=".8"/><path d="M0 70 L40 48 L70 62 L110 40 L160 66 V90 H0Z" fill="#0b1730" opacity=".7"/></svg>`);
+
+  const tabs = [
+    { id: 1, url: 'https://anime4i.com/big-brother-episode-166-english-subtitles', title: 'Big Brother Episode 166 English Subtitles', private: false, loading: false, sleeping: false, media: 2, text_mode: false },
+    { id: 2, url: 'https://ok.ru/videoembed/7741420530283', title: 'Raised by Demons Episode 17', private: false, loading: true, sleeping: false, media: 0, text_mode: false },
+    { id: 3, url: 'https://duckduckgo.com/?q=osprey', title: 'osprey at DuckDuckGo', private: true, loading: false, sleeping: false, media: 0, text_mode: false },
+    { id: 4, url: 'https://example.org/', title: 'Example Domain', private: false, loading: false, sleeping: true, media: 0, text_mode: false },
+  ];
+
+  const fmt = (id, h, size, extra = {}) => ({ id, url: 'https://cdn.example/' + id, kind: 'Hls', ext: 'mp4', width: h ? Math.round(h * 16 / 9) : null, height: h, fps: 25, audio_only: false, video_only: true, pairs_with: 'audio-aac', codec_name: 'H.264', note: null, bitrate: h * 4, size, size_is_estimate: true, ...extra });
+  const media = {
+    1: [
+      {
+        url: 'https://www.dailymotion.com/video/k4MmWFA0CAZBI1MmMfs', kind: 'Hls', page: tabs[0].url, name: 'Big Brother EP166', host: 'www.dailymotion.com', state: 'ready', source: 'extractor',
+        info: null, player_w: null, player_h: null, player_dur: 934, captured: null,
+        extracted: {
+          extractor: 'dailymotion', title: 'Big Brother EP166 English Subtitles', duration: 934, live: false, drm_formats: 0, thumbnail: 'thumb-1', subtitles: [{ lang: 'en' }, { lang: 'id' }],
+          formats: [
+            fmt('hls-1080', 1080, 692 * 1048576), fmt('hls-1080-hi', 1080, 355 * 1048576, { bitrate: 3200 }), fmt('hls-720', 720, 239 * 1048576), fmt('hls-480', 480, 93 * 1048576), fmt('hls-288', 288, 51 * 1048576),
+            { id: 'audio-aac', url: 'https://cdn.example/a', kind: 'Hls', ext: 'm4a', width: null, height: null, audio_only: true, video_only: false, codec_name: 'AAC', note: '(original)', bitrate: 128, size: 14 * 1048576, size_is_estimate: true },
+            { id: 'audio-low', url: 'https://cdn.example/b', kind: 'Hls', ext: 'm4a', width: null, height: null, audio_only: true, video_only: false, codec_name: 'AAC', note: '(low)', bitrate: 64, size: 7 * 1048576, size_is_estimate: true },
+          ],
+        },
+      },
+      {
+        url: 'https://vod3.cf.dmcdn.net/sec2/master.m3u8', kind: 'Hls', page: tabs[0].url, name: 'master', host: 'vod3.cf.dmcdn.net', state: 'ready', source: 'native',
+        info: { width: 1920, height: 1080, duration: 934, live: false, audio_only: false, size: null, separate_audio: true, blocked: null,
+          qualities: [{ width: 1920, height: 1080, bandwidth: 6200000, est_size: 692 * 1048576 }, { width: 1280, height: 720, bandwidth: 2100000, est_size: 239 * 1048576 }, { width: 854, height: 480, bandwidth: 836000, est_size: 93 * 1048576 }] },
+        player_w: 1920, player_h: 1080, player_dur: 934, captured: null, extracted: null,
+      },
+      { url: 'https://pre.example/ad-roll.mp4', kind: 'Direct', page: tabs[0].url, name: 'clip.mp4', host: 'pre.example', state: 'checking', source: 'sniffer', info: null, player_w: null, player_h: null, player_dur: 15, captured: null, extracted: null },
+      { url: 'https://vd.okcdn.ru/manifest.mpd', kind: 'Dash', page: tabs[0].url, name: 'manifest.mpd', host: 'vd.okcdn.ru', state: 'blocked', source: 'native', info: { blocked: 'DASH streams are not supported yet.', qualities: [] }, player_w: null, player_h: null, player_dur: 1098, captured: null, extracted: null },
+    ],
+  };
+
+  const job = (id, name, state, done, total, extra = {}) => ({ id, name, url: 'https://cdn.example/' + id, kind: 'Hls', private: false, state, done, total, unit: 'bytes', bytes: done, speed: 0, eta: null, note: null, path: 'C:\\Users\\you\\Downloads\\BM Osprey\\' + name, error: null, retries: 0, ...extra });
+  const downloads = [
+    job(1, 'Raised by Demons E17 720p.mp4', 'done', 231 * 1048576, 231 * 1048576),
+    job(2, 'Against the Gods S2 E31 480p.mp4', 'failed', 40 * 1048576, 120 * 1048576, { error: 'The server refused the request (403).' }),
+    job(3, 'Jade Dynasty S4 E9 1080p.mp4', 'paused', 310 * 1048576, 701 * 1048576),
+    job(4, 'Big Brother EP166 1080p.mp4', 'running', 120 * 1048576, 692 * 1048576, { speed: 4.8 * 1048576, eta: 120 }),
+    job(5, 'Perfect World E201 720p.mp4', 'queued', 0, null),
+  ];
+
+  const net = {
+    key: 'secure_dns', label: 'Secure DNS', route: 'Cloudflare 1.1.1.1 over HTTPS', ok: true, problem: null,
+    stats: { blocked: 418, active: 6, bytes_down: 812 * 1048576, last_error: null },
+    mode: { mode: 'secure_dns', provider: 'cloudflare' }, tor_found: null, warp_found: '127.0.0.1:40000',
+    block_ads: true, always_private: false, download_style: 'natural', tor_circuits: 3, restore_tabs: true, speed_limit_kbps: 0,
+  };
+  const settings = {
+    version: '0.2.0', downloads_dir: 'C:\\Users\\you\\Downloads\\BM Osprey', parallel_downloads: 3, sleep_after_minutes: 20,
+    engine_settings: true, hardware_acceleration: true, cache_mb: 250, cache_used: 84 * 1048576, restart_needed: false, block_ads: true,
+    lists: [{ id: 'easylist', name: 'EasyList', have: true, saved: now - 86400, on: true }, { id: 'easyprivacy', name: 'EasyPrivacy', have: true, saved: now - 86400, on: true }, { id: 'ubo', name: 'uBlock filters', have: false, saved: null, on: false }],
+    custom_rules: '! My rules\n||ads.example^', theme: 'sea', reduce_effects: false,
+  };
+  const scripts = {
+    tab: 1, private: false, stale: false, asks: [], menus: [{ id: 'm1', instance: 'i1', name: 'X downloader', caption: 'Download all media' }],
+    ran: [{ id: 's1', name: 'Bypass Link Redirects', error: null }],
+    scripts: [{ id: 's1', name: 'Bypass Link Redirects', description: 'Skips warning pages', version: '1.2.4', enabled: true, can_update: true }, { id: 's2', name: 'Wall remover', description: '', version: '0.3', enabled: false, can_update: false }],
+    bypass_vip: false, bypass_vip_key_set: false, extensions_supported: true, extensions: [],
+  };
+
+  const emit = (event, payload) => {
+    for (const id of handlers[event] || []) callbacks[id]({ event, payload: JSON.parse(JSON.stringify(payload)) });
+  };
+  const tabsView = () => ({ tabs, active: 1 });
+  let nextJob = 6;
+
+  function handle(cmd, a) {
+    switch (cmd) {
+      case 'plugin:event|listen': (handlers[a.event] ||= []).push(a.handler); return nextId++;
+      case 'ui_ready': return { tabs: tabsView(), downloads, platform: 'windows', custom_frame: true, net, settings };
+      case 'net_status': return net;
+      case 'settings_view': return settings;
+      case 'scripts_view': return scripts;
+      case 'tools_view': return { ytdlp: '2026.10.26', deno: 'deno 2.9.8', report: [] };
+      case 'media_thumb': return a.url === 'thumb-1' ? thumb('#24508f', '#3a1c4d') : thumb('#0f6b5d', '#0b1730');
+      case 'media_preview': return Promise.reject(new Error('Preview is not available in the mock'));
+      case 'media_download': {
+        const id = nextJob++;
+        downloads.push(job(id, 'New download ' + id + '.mp4', 'queued', 0, null));
+        setTimeout(() => emit('downloads', downloads), 60);
+        return null;
+      }
+      case 'download_pause': { const d = downloads.find((x) => x.id === a.id); if (d) d.state = 'paused'; emit('downloads', downloads); return null; }
+      case 'download_resume': { const d = downloads.find((x) => x.id === a.id); if (d) { d.state = 'running'; d.error = null; } emit('downloads', downloads); return null; }
+      case 'download_cancel': { const d = downloads.find((x) => x.id === a.id); if (d) d.state = 'cancelled'; emit('downloads', downloads); return null; }
+      case 'settings_set': Object.assign(settings, a.change); return settings;
+      case 'plugin:window|is_maximized': return false;
+      default: return null;
+    }
+  }
+
+  window.__TAURI_INTERNALS__ = {
+    transformCallback(fn) { const id = nextId++; callbacks[id] = fn; return id; },
+    invoke(cmd, args = {}) {
+      calls.push({ cmd, args, at: performance.now() });
+      try { return Promise.resolve(handle(cmd, args)); } catch (e) { return Promise.reject(e); }
+    },
+  };
+
+  // Progress for running downloads, at the app's own pace (every 500 ms).
+  let ticking = null;
+  const tick = (on = true) => {
+    clearInterval(ticking);
+    if (!on) return;
+    ticking = setInterval(() => {
+      for (const d of downloads) {
+        if (d.state !== 'running') continue;
+        d.done = Math.min(d.total, d.done + 2.4 * 1048576);
+        d.bytes = d.done;
+        d.speed = (4.4 + Math.random() * 0.8) * 1048576;
+        d.eta = Math.round((d.total - d.done) / d.speed);
+      }
+      emit('downloads', downloads);
+    }, 500);
+  };
+
+  window.__osprey = { emit, calls, tabs, media, downloads, net, settings, scripts, tick,
+    showMedia: () => emit('media', { tab: 1, items: media[1], thumb: 'thumb-2' }) };
+})();

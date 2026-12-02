@@ -1,6 +1,42 @@
 # Progress
 
-Last updated: 12 Nov 2026, by Claude Code.
+Last updated: 2 Dec 2026, by Claude in a cloud session (no Windows build).
+
+## v0.2.0, branch `v0.2-polish`
+
+Bristo asked for the next release: better interaction, speed and polish,
+keeping the look he approved.
+
+Done and checked with `node scripts/ui-preview/check.js OUT` (new: runs the
+real `ui/` files in Chromium with the fake app in `scripts/ui-preview/mock.js`).
+The old interface passes 7 of its 15 checks, the new one all 15.
+
+- Lists update in place by key (`patch` in `app.js`), so a click across a
+  progress update is no longer lost, and hover and focus stay put.
+- A quality sent to the downloads keeps a tick (`sent` set), so it cannot be
+  sent twice when the panel updates.
+- The Media panel stays open after a download starts. A toast says it was
+  added, with Show. The downloads button rings with overall progress.
+- Downloads are split into In progress and Finished, with a percentage.
+- Nothing animates while nothing happens. The route dot pulses twice when
+  the route changes, not forever.
+- The progress bar moves with a transform and no transition. Measured over
+  5 s of updates: 46 ms of main thread work against 75 ms before, half the
+  layout. A transform transition measured five times worse, so it is gone.
+- No blur on the side panel. It sat over a still background.
+- Focus ring on everything, tabs reachable by keyboard (Enter, Delete,
+  arrows), names on icon buttons, theme swatches say which is chosen.
+- Small text reaches 4.5 to 1. `--faint` is lighter and kept off cards.
+- Two formats with the same height show their rates. "separate audio" is
+  said once on the card instead of cut short on every row.
+- Preview: hls.js retries, skips a piece that fails every retry, recovers
+  media errors, and says why it stopped in the preview bar.
+- Ctrl+J opens downloads, also from a page (`tab_shortcut` "downloads" in
+  `main.rs`, `sniffer.js`). Escape closes the panel.
+
+Not tested: anything in the real app window. The preview changes and Ctrl+J
+from a page need a real stream and WebView2. The Rust change is one line and
+was not compiled here, CI compiles it.
 
 ## BM Osprey launch (plan: `osprey/LAUNCH.md`)
 

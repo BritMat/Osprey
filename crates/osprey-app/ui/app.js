@@ -45,17 +45,54 @@ function report(err) {
   toast(err && err.message ? err.message : err);
 }
 
+// Puts one element per item into `box`, in order, keyed by `key`. An item
+// whose HTML has not changed keeps its element, so hover, focus and a click
+// that is half done all survive an update. `init` runs on new elements only.
+function patch(box, items, key, html, init) {
+  const old = new Map();
+  for (const el of box.children) if (el.dataset.key != null) old.set(el.dataset.key, el);
+  const tpl = document.createElement('template');
+  const keep = new Set();
+  let at = box.firstElementChild;
+  for (const it of items) {
+    const k = String(key(it));
+    const h = html(it);
+    let el = old.get(k);
+    if (!el || el._html !== h) {
+      tpl.innerHTML = h.trim();
+      const fresh = tpl.content.firstElementChild;
+      fresh.dataset.key = k;
+      fresh._html = h;
+      if (init) init(fresh, it);
+      if (el) {
+        if (el === at) at = fresh;
+        el.replaceWith(fresh);
+      }
+      el = fresh;
+    }
+    keep.add(el);
+    if (el === at) at = at.nextElementSibling;
+    else box.insertBefore(el, at);
+  }
+  for (const el of [...box.children]) if (!keep.has(el)) el.remove();
+}
+// Sets text or markup only when it changed, so nothing redraws for nothing.
+function setHTML(el, h) { if (el._html !== h) { el._html = h; el.innerHTML = h; } }
+
 // ---------- tabs ----------
 function renderTabs() {
-  const wrap = $('tabs');
-  wrap.innerHTML = state.tabs.map((t) => `
-    <div class="tab${t.id === state.active ? ' active' : ''}${t.private ? ' private' : ''}${t.loading ? ' loading' : ''}${t.sleeping ? ' sleeping' : ''}"
-         data-id="${t.id}" role="tab" title="${esc(t.title || t.url)}">
-      <span class="tab-letter">${esc(letterOf(t))}</span>
-      <span class="tab-title">${esc(t.title || t.url || 'New tab')}</span>
-      ${t.media ? `<span class="tab-media">${t.media}</span>` : ''}
-      <button class="tab-close" data-close="${t.id}" title="Close tab (Ctrl+W)"><svg><use href="#i-close"/></svg></button>
-    </div>`).join('');
+  patch($('tabs'), state.tabs, (t) => t.id, (t) => {
+    const on = t.id === state.active;
+    const name = t.title || t.url || 'New tab';
+    return `
+    <div class="tab${on ? ' active' : ''}${t.private ? ' private' : ''}${t.loading ? ' loading' : ''}${t.sleeping ? ' sleeping' : ''}"
+         data-id="${t.id}" role="tab" tabindex="0" aria-selected="${on}" title="${esc(name)}${t.private ? ' (private)' : ''}">
+      <span class="tab-letter" aria-hidden="true">${esc(letterOf(t))}</span>
+      <span class="tab-title">${esc(name)}</span>
+      ${t.media ? `<span class="tab-media" title="${t.media} found">${t.media}</span>` : ''}
+      <button class="tab-close" data-close="${t.id}" tabindex="-1" aria-label="Close tab" title="Close tab (Ctrl+W)"><svg><use href="#i-close"/></svg></button>
+    </div>`;
+  });
   renderToolbar();
 }
 
@@ -71,6 +108,19 @@ $('tabs').addEventListener('mousedown', (e) => {
     invoke('tab_activate', { id }).catch(report);
   }
 });
+// Keyboard: Enter or Space opens a tab, Delete closes it, arrows move along.
+$('tabs').addEventListener('keydown', (e) => {
+  const tab = e.target.closest('.tab');
+  if (!tab) return;
+  const id = Number(tab.dataset.id);
+  if (e.key === 'Enter' || e.key === ' ') invoke('tab_activate', { id }).catch(report);
+  else if (e.key === 'Delete') invoke('tab_close', { id }).catch(report);
+  else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    const next = e.key === 'ArrowRight' ? tab.nextElementSibling : tab.previousElementSibling;
+    if (next) next.focus();
+  } else return;
+  e.preventDefault();
+});
 
 // ---------- toolbar ----------
 function renderToolbar() {
@@ -78,15 +128,20 @@ function renderToolbar() {
   const input = $('address');
   if (document.activeElement !== input) input.value = t ? t.url : '';
   document.body.classList.toggle('private-tab', !!(t && t.private));
-  $('reload').innerHTML = `<svg><use href="#i-${t && t.loading ? 'stop' : 'reload'}"/></svg>`;
+  setHTML($('reload'), `<svg><use href="#i-${t && t.loading ? 'stop' : 'reload'}"/></svg>`);
   $('reload').title = t && t.loading ? 'Stop' : 'Reload (F5)';
   $('text-mode').classList.toggle('on', !!(t && t.text_mode));
   const media = t ? (state.media[t.id] || []).filter((m) => m.state === 'ready').length : 0;
   $('media-count').hidden = !media;
   $('media-count').textContent = media;
-  const running = state.downloads.filter((d) => ['queued', 'running', 'merging'].includes(d.state)).length;
-  $('dl-count').hidden = !running;
-  $('dl-count').textContent = running;
+  const active = state.downloads.filter((d) => ['queued', 'running', 'merging'].includes(d.state));
+  $('dl-count').hidden = !active.length;
+  $('dl-count').textContent = active.length;
+  // The ring around the downloads button: everything running, as one.
+  const sized = active.filter((d) => d.total);
+  const done = sized.reduce((n, d) => n + d.done / d.total, 0);
+  $('dl-btn').classList.toggle('busy', sized.length > 0);
+  $('dl-btn').style.setProperty('--p', sized.length ? (100 * done / sized.length).toFixed(1) + '%' : '0%');
   $('media-btn').classList.toggle('on', state.panel === 'media');
   $('dl-btn').classList.toggle('on', state.panel === 'downloads');
   $('scripts-btn').classList.toggle('on', state.panel === 'scripts');
@@ -126,7 +181,10 @@ function togglePanel(name) {
   state.panel = state.panel === name ? null : name;
   if (state.panel !== 'media') stopPreview();
   $('panel').hidden = !state.panel;
-  document.querySelectorAll('.panel-nav button').forEach((b) => b.classList.toggle('on', b.dataset.panel === state.panel));
+  document.querySelectorAll('.panel-nav button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.panel === state.panel);
+    b.setAttribute('aria-pressed', b.dataset.panel === state.panel);
+  });
   document.querySelectorAll('.panel-body').forEach((s) => s.classList.toggle('on', s.dataset.section === state.panel));
   invoke('layout', { panelOpen: !!state.panel, covered: null }).catch(report);
   if (state.panel === 'network') invoke('net_status').then(renderNet).catch(report);
@@ -153,7 +211,18 @@ function resLabel(w, h) { return h ? `${h}p` : (w ? `${w}w` : 'auto'); }
 // best one first and highlighted. Cards sit in groups by what they are.
 // Anything the server check could not confirm goes under Unidentified, with
 // the reason, so nothing disappears without a word.
-const previewBtn = (m, name, extra = '') => `<button class="mini" data-preview="${esc(m.url)}" data-name="${esc(name)}" ${extra} title="Preview"><svg><use href="#i-play"/></svg></button>`;
+const previewBtn = (m, name, extra = '') => `<button class="mini" data-preview="${esc(m.url)}" data-name="${esc(name)}" ${extra} title="Preview" aria-label="Preview"><svg><use href="#i-play"/></svg></button>`;
+
+// Qualities already sent to the downloads in this session. Their button
+// keeps a tick through every update, so the same one cannot go twice.
+const sent = new Set();
+const sentKey = (url, format, height) => [state.active, url, format || '', height || ''].join('|');
+function downloadBtn(m, opts) {
+  const { format = '', height = '', label, go } = opts;
+  const used = sent.has(sentKey(m.url, format, height));
+  const title = used ? `${label} is in your downloads` : `Download ${label}`;
+  return `<button class="mini${go && !used ? ' go' : ''}${used ? ' added' : ''}" data-url="${esc(m.url)}"${format ? ` data-format="${esc(format)}"` : ''}${height ? ` data-height="${height}"` : ''} data-label="${esc(label)}" title="${esc(title)}" aria-label="${esc(title)}"${used ? ' disabled' : ''}><svg><use href="#i-${used ? 'check' : 'down'}"/></svg></button>`;
+}
 
 // The page's own picture (og:image) or yt-dlp's thumbnail, loaded through
 // the local preview server, so the interface never loads from the web.
@@ -197,6 +266,9 @@ function extractedCard(t, m) {
     return x2[0] - x1[0] || x2[1] - x1[1] || x2[2] - x1[2];
   };
   const formats = x.formats.filter((f) => f.kind !== 'Dash').sort(best);
+  // Two rows of the same height would look the same, so those say their rate.
+  const heights = {};
+  for (const f of formats) if (!f.audio_only && f.height) heights[f.height] = (heights[f.height] || 0) + 1;
   const rows = formats.map((f, i) => {
     const res = f.audio_only ? 'audio' : (f.height ? resLabel(f.width, f.height) : esc(f.id));
     const paired = x.formats.find((a) => a.id === f.pairs_with);
@@ -206,6 +278,7 @@ function extractedCard(t, m) {
     if (f.audio_only) note = words || f.codec_name || f.ext || '';
     else if (silent) note = 'video only';
     else note = 'with sound';
+    if (!f.audio_only && heights[f.height] > 1 && f.bitrate) note += ' · ' + rate(f.bitrate * 1000);
     const total = f.size ? f.size + ((paired && paired.size) || 0) : 0;
     const size = total ? (f.size_is_estimate ? '~' : '') + bytes(total) : '';
     const top = i === 0;
@@ -215,7 +288,7 @@ function extractedCard(t, m) {
         <span>${esc(note)}</span>
         <span class="sz">${size}</span>
         ${previewBtn(m, m.name, `data-format="${esc(f.id)}"`)}
-        <button class="mini${top ? ' go' : ''}" data-url="${esc(m.url)}" data-format="${esc(f.id)}" title="Download ${res}"><svg><use href="#i-down"/></svg></button>
+        ${downloadBtn(m, { format: f.id, label: res, go: top })}
       </div>`;
   }).join('');
   const video = formats.filter((f) => !f.audio_only).length;
@@ -250,13 +323,15 @@ function mediaCard(t, m) {
   let rows;
   if (i.qualities && i.qualities.length) {
     sub.push(`${i.qualities.length} ${i.qualities.length === 1 ? 'quality' : 'qualities'}`);
+    // Said once on the card, not on every row, where it was cut short.
+    if (i.separate_audio) sub.push('separate sound track');
     rows = i.qualities.map((q, n) => `
       <div class="row">
         <b class="${n === 0 ? 'top' : ''}">${resLabel(q.width, q.height)}</b>
-        <span>${q.bandwidth ? rate(q.bandwidth) : ''}${i.separate_audio ? ' · separate audio' : ''}</span>
+        <span>${q.bandwidth ? rate(q.bandwidth) : ''}</span>
         <span class="sz">${q.est_size ? '~' + bytes(q.est_size) : ''}</span>
-        ${n === 0 ? previewBtn(m, name) : '<span></span>'}
-        <button class="mini${n === 0 ? ' go' : ''}" data-url="${esc(m.url)}" data-height="${q.height || ''}" title="Download ${resLabel(q.width, q.height)}"><svg><use href="#i-down"/></svg></button>
+        ${n === 0 ? previewBtn(m, name) : '<span class="empty"></span>'}
+        ${downloadBtn(m, { height: q.height || '', label: resLabel(q.width, q.height), go: n === 0 })}
       </div>`).join('');
   } else {
     const res = h ? resLabel(w, h) : (i.audio_only ? 'audio' : label);
@@ -266,7 +341,7 @@ function mediaCard(t, m) {
         <span>${w && h ? `${w}×${h}` : ''}</span>
         <span class="sz">${i.size ? bytes(i.size) : ''}</span>
         ${previewBtn(m, name)}
-        <button class="mini go" data-url="${esc(m.url)}" title="Download"><svg><use href="#i-down"/></svg></button>
+        ${downloadBtn(m, { label: res, go: true })}
       </div>`;
   }
   return `<div class="card">${cardHead(t, m, name, subLine(sub), len, i.audio_only)}<div class="rows">${rows}</div></div>`;
@@ -291,11 +366,18 @@ function renderMedia() {
   const by = {};
   for (const m of items) (by[groupOf(m)] ||= []).push(m);
   // Empty groups are left out. Images and subtitles are not collected yet.
-  $('media-groups').innerHTML = GROUPS.filter(([k]) => by[k]).map(([k, label]) => `
-    <details class="group" data-group="${k}" ${state.closed[k] ? '' : 'open'}>
-      <summary><svg><use href="#i-chev"/></svg>${label}<b>${by[k].length}</b></summary>
-      ${by[k].map((m) => mediaCard(t, m)).join('')}
-    </details>`).join('');
+  // Each group and each card is kept by key, so an update touches only the
+  // cards that changed.
+  patch($('media-groups'), GROUPS.filter(([k]) => by[k]), ([k]) => k, ([k, label]) => `
+    <details class="group" data-group="${k}">
+      <summary><svg><use href="#i-chev"/></svg>${label}<b></b></summary>
+      <div class="cards"></div>
+    </details>`, (el, [k]) => { el.open = !state.closed[k]; });
+  for (const g of $('media-groups').children) {
+    const list = by[g.dataset.group];
+    g.querySelector('summary b').textContent = list.length;
+    patch(g.querySelector('.cards'), list, (m) => m.url, (m) => mediaCard(t, m));
+  }
   renderToolbar();
 }
 // A picture that does not load leaves the plain gradient behind.
@@ -327,10 +409,32 @@ function loadHls() {
 function stopPreview() {
   if (hlsPlayer) { hlsPlayer.destroy(); hlsPlayer = null; }
   const v = $('preview-video');
+  v.onerror = null;
   v.pause();
   v.removeAttribute('src');
   v.load();
   $('preview').hidden = true;
+  $('preview-title').classList.remove('problem');
+}
+// Says why a preview stopped, in words, in the preview bar itself.
+function previewProblem(text) {
+  const t = $('preview-title');
+  t.textContent = 'Preview stopped: ' + text;
+  t.classList.add('problem');
+}
+function streamReason(d) {
+  const code = d.response && d.response.code;
+  if (code) return code === 403 || code === 401 ? `the server refused (${code})` : `the server answered ${code}`;
+  const words = {
+    manifestLoadError: 'the list of pieces could not be loaded',
+    manifestParsingError: 'the list of pieces is not readable',
+    levelLoadError: 'this quality could not be loaded',
+    fragLoadError: 'a piece could not be loaded',
+    fragLoadTimeOut: 'a piece took too long',
+    keyLoadError: 'the key for this stream could not be loaded',
+    bufferStalledError: 'the stream stalled',
+  };
+  return words[d.details] || d.details || 'stream error';
 }
 async function startPreview(tab, url, name, format) {
   stopPreview();
@@ -342,20 +446,39 @@ async function startPreview(tab, url, name, format) {
     // hls.js comes first. The engine's own HLS is only for a system where
     // hls.js cannot run, since an engine can say it plays HLS and then fail.
     await loadHls();
-    if (window.Hls.isSupported()) {
-      // No worker: keeps the app's strict security policy as it is.
-      hlsPlayer = new window.Hls({ enableWorker: false, maxBufferLength: 20, backBufferLength: 10 });
-      hlsPlayer.on(window.Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) { report('Preview stopped: ' + (data.details || 'stream error')); }
+    const Hls = window.Hls;
+    if (Hls.isSupported()) {
+      // No worker: keeps the app's strict security policy as it is. Pieces
+      // are tried a few times, and a broken piece is skipped rather than
+      // ending the preview, the way 1DM's player carries on.
+      const player = new Hls({
+        enableWorker: false, maxBufferLength: 20, backBufferLength: 10,
+        fragLoadingMaxRetry: 4, levelLoadingMaxRetry: 3, manifestLoadingMaxRetry: 2,
+        nudgeMaxRetry: 6, maxBufferHole: 1,
       });
-      hlsPlayer.loadSource(p.url);
-      hlsPlayer.attachMedia(v);
+      hlsPlayer = player;
+      let network = 0, media = 0, skips = 0;
+      player.on(Hls.Events.ERROR, (_, d) => {
+        if (player !== hlsPlayer || !d.fatal) return;
+        const piece = d.frag && (d.details === 'fragLoadError' || d.details === 'fragLoadTimeOut');
+        if (piece && d.type === Hls.ErrorTypes.NETWORK_ERROR && skips++ < 5) {
+          // A piece failed every retry: jump past it and carry on.
+          const after = d.frag.start + d.frag.duration + 0.05;
+          v.currentTime = after;
+          player.startLoad(after);
+        } else if (d.type === Hls.ErrorTypes.NETWORK_ERROR && network++ < 2) player.startLoad();
+        else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && media++ < 2) player.recoverMediaError();
+        else previewProblem(streamReason(d));
+      });
+      player.loadSource(p.url);
+      player.attachMedia(v);
     } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
       v.src = p.url;
     } else {
       throw new Error('this system cannot play stream previews');
     }
   } else {
+    v.onerror = () => previewProblem(v.error && v.error.code === 4 ? 'this file type cannot play here' : 'the file could not be loaded');
     v.src = p.url;
   }
   $('preview-title').textContent = name;
@@ -373,11 +496,20 @@ $('media-groups').addEventListener('click', (e) => {
   const b = e.target.closest('[data-url]');
   const t = activeTab();
   if (!b || !t || b.disabled) return;
-  b.disabled = true;
-  b.title = 'Added to downloads';
   const height = b.dataset.height ? Number(b.dataset.height) : null;
-  invoke('media_download', { tab: t.id, url: b.dataset.url, height, format: b.dataset.format || null }).catch((err) => {
-    b.disabled = false;
+  const format = b.dataset.format || null;
+  const key = sentKey(b.dataset.url, format, height);
+  sent.add(key);
+  renderMedia();
+  invoke('media_download', { tab: t.id, url: b.dataset.url, height, format }).then(() => {
+    // Stay on the media list, so more qualities can be picked. The ring on
+    // the downloads button shows the progress.
+    if (state.panel !== 'downloads') {
+      toast(`Added ${b.dataset.label || 'it'} to downloads`, { label: 'Show', run: () => { if (state.panel !== 'downloads') togglePanel('downloads'); } }, 'info');
+    }
+  }).catch((err) => {
+    sent.delete(key);
+    renderMedia();
     report(err);
   });
 });
@@ -401,30 +533,60 @@ function dlButtons(d) {
   }
 }
 // The bar glows with a moving sheen while a download runs, turns grey when
-// paused and green when done.
-function renderDownloads() {
-  const list = [...state.downloads].reverse();
-  $('dl-list').innerHTML = list.length ? list.map((d) => {
-    const pct = d.total ? Math.min(100, (d.done / d.total) * 100) : (d.state === 'done' ? 100 : 0);
-    const amount = d.unit === 'segments'
-      ? `<b>${d.done}${d.total ? ' / ' + d.total : ''}</b> pieces${d.bytes ? ' · ' + bytes(d.bytes) : ''}`
-      : `<b>${bytes(d.done)}</b>${d.total ? ' of ' + bytes(d.total) : ''}`;
-    const live = d.state === 'running';
-    const left = d.state === 'done' ? `<b>${STATE_TEXT.done}</b>` : amount;
-    const right = live
-      ? `${d.speed ? `<b>${bytes(d.speed)}/s</b>` : ''}${d.eta != null ? ' · ' + eta(d.eta) : ''}`
-      : `${STATE_TEXT[d.state] || d.state}${d.private ? ' · private' : ''}`;
-    const note = d.note && ['running', 'paused', 'queued', 'merging', 'done'].includes(d.state) && !['video', 'audio', 'download'].includes(d.note) ? d.note : '';
-    return `
+// paused and green when done. Each card is built once per state. Progress
+// updates only move the bar and change the numbers, so a click on Pause is
+// never lost to an update, and an update costs no layout.
+const ACTIVE = ['running', 'merging', 'queued', 'paused'];
+function dlShell(d) {
+  const note = d.note && ['running', 'paused', 'queued', 'merging', 'done'].includes(d.state) && !['video', 'audio', 'download'].includes(d.note) ? d.note : '';
+  return `
     <div class="card dl">
       <div class="name" title="${esc(d.path || d.url)}">${esc(d.name)}</div>
-      <div class="barx ${d.state}"><i style="width:${pct.toFixed(1)}%"></i></div>
-      <div class="stat"><span>${left}</span><span>${d.state === 'done' ? '' : right}</span></div>
+      <div class="barx ${d.state}" role="progressbar" aria-label="${esc(d.name)}" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      <div class="stat"></div>
       ${note ? `<div class="dl-note">${esc(note)}</div>` : ''}
       ${d.error ? `<div class="dl-err">${esc(d.error)}</div>` : ''}
       <div class="acts">${dlButtons(d)}</div>
     </div>`;
-  }).join('') : '<p class="panel-intro">No downloads yet. Find media in the Media tab.</p>';
+}
+function dlNumbers(el, d) {
+  const pct = d.total ? Math.min(100, (d.done / d.total) * 100) : (d.state === 'done' ? 100 : 0);
+  const bar = el.querySelector('.barx');
+  bar.querySelector('i').style.setProperty('--p', pct.toFixed(1) + '%');
+  bar.setAttribute('aria-valuenow', Math.round(pct));
+  const amount = d.unit === 'segments'
+    ? `<b>${d.done}${d.total ? ' / ' + d.total : ''}</b> pieces${d.bytes ? ' · ' + bytes(d.bytes) : ''}`
+    : `<b>${bytes(d.done)}</b>${d.total ? ' of ' + bytes(d.total) : ''}`;
+  const share = d.total && d.state !== 'done' ? `<span class="pct">${Math.floor(pct)}%</span> · ` : '';
+  const left = d.state === 'done' ? `<b>${STATE_TEXT.done}</b> · ${bytes(d.bytes || d.done)}` : share + amount;
+  const right = d.state === 'running'
+    ? `${d.speed ? `<b>${bytes(d.speed)}/s</b>` : ''}${d.eta != null ? ' · ' + eta(d.eta) : ''}`
+    : d.state === 'done' ? '' : `${STATE_TEXT[d.state] || d.state}${d.private ? ' · private' : ''}`;
+  setHTML(el.querySelector('.stat'), `<span>${left}</span><span>${right}</span>`);
+}
+function renderDownloads() {
+  const box = $('dl-list');
+  if (!state.downloads.length) {
+    setHTML(box, '<p class="panel-intro">No downloads yet. Open the Media tab on a page with a video and pick a quality.</p>');
+    renderToolbar();
+    return;
+  }
+  if (box._html) { box.textContent = ''; box._html = ''; }
+  // Newest first, with what is still going above what is finished.
+  const list = [...state.downloads].reverse();
+  const going = list.filter((d) => ACTIVE.includes(d.state));
+  const ended = list.filter((d) => !ACTIVE.includes(d.state));
+  const head = (k, label, n) => ({ head: k, label, n });
+  const items = [];
+  if (going.length) items.push(head('going', 'In progress', going.length), ...going);
+  if (ended.length) items.push(head('ended', 'Finished', ended.length), ...ended);
+  patch(box, items, (x) => x.head ? 'h-' + x.head : x.id, (x) => x.head
+    ? `<div class="dl-head"><h3 class="sub">${x.label}</h3><span class="n">${x.n}</span></div>`
+    : dlShell(x), (el, x) => { if (!x.head) dlNumbers(el, x); });
+  for (const el of box.children) {
+    const d = el.dataset.key.startsWith('h-') ? null : state.downloads.find((x) => String(x.id) === el.dataset.key);
+    if (d) dlNumbers(el, d);
+  }
   renderToolbar();
 }
 $('dl-list').addEventListener('click', (e) => {
@@ -439,6 +601,13 @@ $('open-folder').onclick = () => invoke('download_open_folder').catch(report);
 // ---------- network ----------
 function renderNet(n) {
   if (!n) return;
+  if (state.net && state.net.key !== n.key) {
+    const pill = $('route-pill');
+    pill.classList.remove('changed');
+    void pill.offsetWidth;
+    pill.classList.add('changed');
+    pill.addEventListener('animationend', () => pill.classList.remove('changed'), { once: true });
+  }
   state.net = n;
   document.body.dataset.route = n.key;
   document.body.classList.toggle('route-down', !n.ok);
@@ -511,19 +680,23 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   const t = activeTab();
-  if (mod && e.shiftKey && key === 'n') invoke('tab_new', { url: null, private: true });
-  else if (mod && key === 't') invoke('tab_new', { url: null, private: false });
-  else if (mod && key === 'w' && t) invoke('tab_close', { id: t.id });
+  const run = (cmd, args) => invoke(cmd, args).catch(report);
+  const typing = e.target.matches && e.target.matches('input, textarea, select');
+  if (mod && e.shiftKey && key === 'n') run('tab_new', { url: null, private: true });
+  else if (mod && key === 't') run('tab_new', { url: null, private: false });
+  else if (mod && key === 'w' && t) run('tab_close', { id: t.id });
   else if (mod && key === 'l') $('address').focus();
+  else if (mod && key === 'j') togglePanel('downloads');
   else if (key === 'escape' && state.settingsOpen) toggleSettings(false);
+  else if (key === 'escape' && state.panel && !typing) { togglePanel(state.panel); $('address').blur(); }
   else if (mod && key === ',') toggleSettings();
   else if (mod && key === 'tab' && state.tabs.length > 1) {
     const i = state.tabs.findIndex((x) => x.id === state.active);
     const n = state.tabs[(i + (e.shiftKey ? state.tabs.length - 1 : 1)) % state.tabs.length];
-    invoke('tab_activate', { id: n.id });
-  } else if ((key === 'f5' || (mod && key === 'r')) && t) invoke('tab_reload', { id: t.id });
-  else if (e.altKey && key === 'arrowleft' && t) invoke('tab_back', { id: t.id });
-  else if (e.altKey && key === 'arrowright' && t) invoke('tab_forward', { id: t.id });
+    run('tab_activate', { id: n.id });
+  } else if ((key === 'f5' || (mod && key === 'r')) && t) run('tab_reload', { id: t.id });
+  else if (e.altKey && key === 'arrowleft' && t) run('tab_back', { id: t.id });
+  else if (e.altKey && key === 'arrowright' && t) run('tab_forward', { id: t.id });
   else return;
   e.preventDefault();
 });
@@ -686,7 +859,10 @@ function renderSettings(v) {
     <div class="opt"><div><strong>${esc(l.name)}</strong><small>${l.have ? 'Saved ' + esc(dateOf(l.saved)) : 'Not downloaded yet. Update to get it.'}</small></div>
       <input type="checkbox" class="sw" data-list="${esc(l.id)}" ${l.on ? 'checked' : ''} title="On or off"></div>`).join('');
   if (document.activeElement !== $('rules') && !$('rules').dataset.dirty) $('rules').value = v.custom_rules;
-  document.querySelectorAll('.sw-theme').forEach((b) => b.classList.toggle('on', b.dataset.theme === v.theme));
+  document.querySelectorAll('.sw-theme').forEach((b) => {
+    b.classList.toggle('on', b.dataset.theme === v.theme);
+    b.setAttribute('aria-pressed', b.dataset.theme === v.theme);
+  });
   $('set-calm').checked = v.reduce_effects;
   $('about-version').textContent = v.version;
 }
@@ -766,8 +942,12 @@ listen('downloads', (list) => {
   const before = state.downloads.length;
   state.downloads = list;
   renderDownloads();
-  if (list.length > before && state.panel !== 'downloads') togglePanel('downloads');
+  // A new download opens the list only when no panel is open. With the
+  // Media panel open, the toast and the ring on the button say it instead.
+  if (list.length > before && !state.panel && !state.settingsOpen) togglePanel('downloads');
 });
+// Ctrl+J pressed while a page has focus.
+listen('toggle-panel', (name) => { if (state.settingsOpen) toggleSettings(false); togglePanel(name); });
 listen('net', renderNet);
 listen('settings', renderSettings);
 listen('scripts', renderScripts);

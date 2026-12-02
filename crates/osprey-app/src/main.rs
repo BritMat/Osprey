@@ -1730,6 +1730,7 @@ async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<(
             }
             emit_ui(&app, "focus-address", ());
         }
+        "downloads" => emit_ui(&app, "toggle-panel", "downloads"),
         "next_tab" | "prev_tab" => {
             let next = {
                 let tabs = st.tabs.lock().expect("tabs");

@@ -1,8 +1,9 @@
 /* BM Osprey browser chrome.
    Sea at dusk: deep water, teal light, one warm amber accent. Depth comes
-   from layered shadows and a glass side panel. No web fonts (an outside
-   request), no WebGL and no images. Animation is CSS only, and only on
-   things that move anyway: download progress and the route dot. */
+   from layered shadows and a raised side panel. No web fonts (an outside
+   request), no WebGL and no images. Animation is CSS only, and only while
+   something is happening: a download running, a card being checked, the
+   route changing. With nothing happening the window draws no frames. */
 
 :root {
   --abyss: #060b18;         /* window background */
@@ -13,7 +14,9 @@
   --line-strong: rgba(255,255,255,.16);
   --text: #eaf2ff;
   --muted: #93a4c4;
-  --faint: #5d6e90;
+  /* --faint is for small print on the panel and the page, and for icons.
+     On cards it would be too dim to read, so card text uses --muted. */
+  --faint: #8494b5;
   --teal: #22e3c4;
   --sky: #4aa8ff;
   --amber: #ffb547;
@@ -29,6 +32,8 @@
   --raise-hi: inset 0 1px 0 rgba(255,255,255,.16), 0 2px 4px rgba(0,0,0,.45), 0 18px 36px -10px rgba(0,0,0,.7);
   --press: inset 0 2px 5px rgba(0,0,0,.5);
   --glow: 0 0 18px rgba(34,227,196,.45);
+  /* Not used: the side panel sits beside the page, over a still
+     background, so a blur there costs drawing work and shows nothing. */
   --blur: blur(18px) saturate(140%);
   --font: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", "Cantarell", "Ubuntu", sans-serif;
   --mono: "Cascadia Code", "SF Mono", Consolas, "JetBrains Mono", ui-monospace, monospace;
@@ -63,6 +68,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; cursor: pointer; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 [hidden] { display: none !important; }
+/* One focus ring for everything the keyboard can reach. */
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.field:focus-visible, .address input:focus-visible { outline: none; }
 
 /* ---------- title bar with tabs ---------- */
 .chrome { position: fixed; inset: 0 0 auto 0; height: 86px; z-index: 2; }
@@ -76,6 +85,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 10px 10px 0 0; color: var(--muted); cursor: default;
 }
 .tab:hover { background: rgba(255,255,255,.05); color: var(--text); }
+.tab:focus-visible { outline-offset: -2px; }
 .tab.active { color: var(--text); background: var(--shelf); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 2px 0 -1px var(--teal); }
 .tab.private { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(180,142,173,.08) 6px 12px); }
 .tab.private.active { box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 2px 0 -1px var(--route-tor); }
@@ -89,7 +99,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .tab.loading .tab-letter { background: transparent; color: var(--text); box-shadow: inset 0 0 0 2px var(--teal); }
 .tab-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tab-media { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; color: var(--on-accent); background: var(--accent); }
-.tab-close { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--faint); }
+.tab-close { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); opacity: .7; }
+.tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
 .tab-close svg { width: 13px; height: 13px; }
 .tab-close:hover { background: rgba(255,255,255,.1); color: var(--text); }
 .strip-btn { align-self: center; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); }
@@ -100,9 +111,12 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .toolbar { height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--shelf); border-bottom: 1px solid rgba(0,0,0,.5); box-shadow: 0 6px 18px -8px rgba(0,0,0,.7); position: relative; z-index: 3; }
 .ib { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--muted); position: relative; transition: transform .15s var(--ease), background .15s; }
 .ib:hover { background: rgba(255,255,255,.08); color: var(--text); transform: translateY(-1px); }
-.ib:active { transform: translateY(0); box-shadow: var(--press); }
+.ib:active { transform: scale(.97); box-shadow: var(--press); }
 .ib.on { color: var(--teal); background: color-mix(in srgb, var(--teal) 12%, transparent); }
 .ib:disabled { opacity: .35; cursor: default; background: none; transform: none; }
+/* The downloads button rings with the progress of everything running. */
+#dl-btn.busy::before { content: ""; position: absolute; inset: 2px; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(var(--teal) var(--p, 0%), rgba(255,255,255,.14) 0); -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px)); mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px)); }
 .with-badge b { position: absolute; top: 2px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; color: var(--on-accent); background: var(--accent); box-shadow: var(--glow); }
 
 .address {
@@ -118,7 +132,8 @@ body.private-tab .private-badge { display: inline-block; }
 .route-pill { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 12px; border-radius: 99px; font-weight: 600; white-space: nowrap;
   background: color-mix(in srgb, var(--route) 10%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--route) 30%, transparent); }
 .route-pill:hover { background: color-mix(in srgb, var(--route) 18%, transparent); }
-.route-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--route); box-shadow: 0 0 12px color-mix(in srgb, var(--route) 70%, transparent); animation: pulse 2.4s ease-in-out infinite; }
+.route-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--route); box-shadow: 0 0 12px color-mix(in srgb, var(--route) 70%, transparent); }
+.route-pill.changed .dot { animation: pulse 1.2s ease-in-out 2; }
 @keyframes pulse { 50% { opacity: .45; } }
 body.route-down .route-pill { background: color-mix(in srgb, var(--danger) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent); }
 body.route-down .route-pill .dot { background: var(--danger); box-shadow: none; animation: none; }
@@ -130,7 +145,7 @@ body.route-down .route-pill .dot { background: var(--danger); box-shadow: none; 
 
 /* ---------- side panel: glass, floating beside the page ---------- */
 .panel { position: fixed; top: 96px; right: 10px; bottom: 10px; width: 392px; z-index: 3; border-radius: 18px; display: flex; flex-direction: column; overflow: hidden;
-  background: linear-gradient(180deg, rgba(26,45,82,.86), rgba(11,23,48,.92)); backdrop-filter: var(--blur); box-shadow: var(--raise-hi), inset 0 0 0 1px var(--line); }
+  background: linear-gradient(180deg, rgba(26,45,82,.86), rgba(11,23,48,.92)); box-shadow: var(--raise-hi), inset 0 0 0 1px var(--line); }
 :root[data-theme="slate"] .panel { background: linear-gradient(180deg, rgba(39,43,52,.9), rgba(21,23,28,.95)); }
 .panel-nav { display: grid; grid-template-columns: repeat(4,1fr); gap: 4px; margin: 10px; padding: 4px; border-radius: 12px; background: rgba(0,0,0,.35); box-shadow: inset 0 1px 3px rgba(0,0,0,.6); flex: none; }
 .panel-nav button { height: 30px; border-radius: 9px; color: var(--muted); font-weight: 600; transition: background .2s var(--ease), color .2s var(--ease); }
@@ -149,13 +164,14 @@ body.route-down .route-pill .dot { background: var(--danger); box-shadow: none; 
 /* ---------- buttons and fields ---------- */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 14px; border-radius: 9px; font-weight: 650; background: rgba(255,255,255,.09); box-shadow: var(--raise); cursor: pointer; white-space: nowrap; transition: background .15s var(--ease); }
 .btn:hover { background: rgba(255,255,255,.15); }
-.btn:active { box-shadow: var(--press); }
+.btn:active { box-shadow: var(--press); transform: scale(.97); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.primary { color: var(--on-accent); background: var(--accent); }
 .btn.wide { display: flex; width: 100%; margin-top: 10px; }
 .btn svg { width: 14px; height: 14px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 8px; font-weight: 600; font-size: 12px; background: rgba(255,255,255,.08); transition: background .15s var(--ease), transform .15s var(--ease); }
 .chip:hover { background: rgba(255,255,255,.15); transform: translateY(-1px); }
+.chip:active { transform: scale(.97); }
 .chip svg { width: 12px; height: 12px; }
 .field { height: 30px; padding: 0 10px; border-radius: 8px; border: 0; outline: 0; color: var(--text); font: 12px var(--mono); background: rgba(0,0,0,.4); box-shadow: inset 0 1px 3px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.06); user-select: text; min-width: 0; }
 .field:focus { box-shadow: inset 0 1px 3px rgba(0,0,0,.6), 0 0 0 2px color-mix(in srgb, var(--teal) 55%, transparent); }
@@ -200,32 +216,44 @@ input.sw:disabled { opacity: .4; cursor: default; }
 .row + .row { border-top: 1px solid rgba(255,255,255,.05); }
 .row:hover { background: rgba(255,255,255,.04); }
 .row b { font: 700 12px var(--mono); }
-.row b.top { background: var(--accent); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.row b.top { color: var(--teal); }
 .row span { color: var(--muted); font-size: 11.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .sz { font-family: var(--mono); color: var(--text); }
 .mini { width: 28px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); background: rgba(255,255,255,.07); transition: background .15s var(--ease), transform .15s var(--ease); }
 .mini svg { width: 13px; height: 13px; }
 .mini:hover { color: var(--text); background: rgba(255,255,255,.14); transform: translateY(-1px); }
 .mini.go { color: var(--on-accent); background: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 4px 12px -4px color-mix(in srgb, var(--teal) 70%, transparent); }
-.mini:active { transform: none; box-shadow: var(--press); }
+.mini:active { transform: scale(.97); box-shadow: var(--press); }
 .mini:disabled { opacity: .4; cursor: default; transform: none; }
+/* A quality already sent to the downloads keeps its tick. */
+.mini.added, .mini.added:disabled { opacity: 1; color: var(--teal); background: color-mix(in srgb, var(--teal) 14%, transparent); box-shadow: none; }
+.row .empty { width: 28px; }
 
 .preview { margin: 4px 0 12px; border-radius: var(--radius); overflow: hidden; background: #000; box-shadow: var(--raise-hi); }
 .preview video { display: block; width: 100%; max-height: 220px; background: #000; }
 .preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 10px; background: rgba(255,255,255,.05); }
 .preview-bar span { font-size: 12px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-bar span.problem { color: var(--danger); white-space: normal; margin: 0; }
 
 /* ---------- downloads ---------- */
 .dl .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .barx { height: 8px; margin: 9px 0 7px; border-radius: 99px; background: rgba(0,0,0,.45); box-shadow: inset 0 1px 2px rgba(0,0,0,.7); overflow: hidden; }
-.barx i { display: block; height: 100%; width: 0; border-radius: 99px; background: var(--accent); box-shadow: var(--glow); position: relative; overflow: hidden; transition: width .4s linear; }
+.barx i { display: block; height: 100%; width: 100%; border-radius: 99px; background: var(--accent); box-shadow: var(--glow); position: relative; overflow: hidden;
+  transform: translateX(calc(var(--p, 0%) - 100%)); }
+/* No slide between updates: measured in Chromium, a transition here ran on
+   the main thread and cost five times the work of everything else. The
+   sheen shows the download is alive. */
 .barx.running i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.55) 50%, transparent 70%); transform: translateX(-100%); animation: sheen 1.8s linear infinite; }
 @keyframes sheen { to { transform: translateX(100%); } }
 .barx.done i { background: linear-gradient(100deg, var(--ok), var(--teal)); }
 .barx.paused i, .barx.queued i { background: var(--faint); box-shadow: none; }
-.barx.failed i, .barx.cancelled i { background: var(--danger); box-shadow: none; width: 100% !important; opacity: .7; }
+.barx.failed i, .barx.cancelled i { background: var(--danger); box-shadow: none; transform: none; opacity: .7; }
 .stat { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11.5px; }
 .stat b { color: var(--text); font-family: var(--mono); font-weight: 600; }
+.stat .pct { color: var(--text); font-family: var(--mono); font-weight: 600; }
+.dl-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 14px 4px 8px; }
+.dl-head .sub { margin: 0; }
+.dl-head .n { color: var(--muted); font-size: 11.5px; }
 .dl-note { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
 .dl-err { color: var(--danger); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
 .acts { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; }
@@ -249,7 +277,7 @@ body.route-down .net-status { box-shadow: var(--raise), inset 3px 0 0 var(--dang
 .mode[data-mode="tor"] { --c: var(--route-tor); }
 .mode.on { box-shadow: var(--raise), inset 0 0 0 1px color-mix(in srgb, var(--c) 60%, transparent); }
 .mode.on .mode-head i { border-color: var(--c); background: radial-gradient(var(--c) 0 3px, transparent 3.5px); }
-.mode-head em { font-style: normal; font-weight: 600; font-size: 11px; color: var(--faint); }
+.mode-head em { font-style: normal; font-weight: 600; font-size: 11px; color: var(--muted); }
 .mode-head em.found { color: var(--ok); }
 .mode-desc { color: var(--muted); font-size: 12px; }
 .mode .field { height: 26px; }
@@ -268,7 +296,7 @@ body.route-down .net-status { box-shadow: var(--raise), inset 3px 0 0 var(--dang
 .script-list .panel-intro { box-shadow: none; background: none; padding: 0; }
 .script-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .script-name { font-weight: 600; overflow-wrap: anywhere; }
-.script-list .fine { margin: 0; }
+.script-list .fine { margin: 0; color: var(--muted); }
 .script-list .btn { height: 26px; padding: 0 10px; font-size: 12px; }
 .script-add { display: flex; gap: 6px; margin-top: 8px; align-items: center; }
 .script-add .field { flex: 1; }
