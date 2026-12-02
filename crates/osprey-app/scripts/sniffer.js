@@ -193,6 +193,7 @@
       else if (mod && !e.shiftKey && key === 't') action = 'new_tab';
       else if (mod && key === 'w') action = 'close_tab';
       else if (mod && key === 'l') action = 'focus_address';
+      else if (mod && !e.shiftKey && key === 'j') action = 'downloads';
       else if (mod && key === 'tab') action = e.shiftKey ? 'prev_tab' : 'next_tab';
       if (action) {
         e.preventDefault();

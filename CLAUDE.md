@@ -68,6 +68,10 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
     `ui/vendor/hls.min.js` for stream previews
 - `dev.bat` the Windows dev tool, `RUN-CHECKS.bat` makes a results zip.
 - `scripts/dev_server.py` local test server with Range support.
+- `scripts/ui-preview/` runs the real interface in a browser with a fake app
+  (`mock.js`) and checks it (`check.js`): screenshots, lost clicks, idle
+  animations, keyboard, names, contrast. Needs Node and Playwright. Run it
+  after any change to `ui/`.
 - `scripts/test_userscripts.py` runs the MIT scripts in
   `samples/test/scripts` and prints PASS or FAIL. `--real` also runs the third
   party scripts in `samples/userscripts`, which are on Bristo's machine only,
