@@ -257,7 +257,8 @@ function cardHead(t, m, title, sub, len, audio) {
 
 // A page yt-dlp knows: a row for each format, best first, audio only at the
 // end. A video without sound of its own is fetched with its paired audio,
-// so its row counts both sizes. DASH rows wait for DASH support.
+// so its row counts both sizes. A DASH video gets its sound from the same
+// manifest, which is what its pair is.
 function extractedCard(t, m) {
   const x = m.extracted;
   const rank = (f) => [f.audio_only ? 0 : 1, f.height || 0, f.bitrate || 0];
@@ -265,7 +266,7 @@ function extractedCard(t, m) {
     const [x1, x2] = [rank(a), rank(b)];
     return x2[0] - x1[0] || x2[1] - x1[1] || x2[2] - x1[2];
   };
-  const formats = x.formats.filter((f) => f.kind !== 'Dash').sort(best);
+  const formats = x.formats.slice().sort(best);
   // Two rows of the same height would look the same, so those say their rate.
   const heights = {};
   for (const f of formats) if (!f.audio_only && f.height) heights[f.height] = (heights[f.height] || 0) + 1;
@@ -310,7 +311,7 @@ function mediaCard(t, m) {
   const name = stream ? (t.title || m.name) : m.name;
   const w = i.width || m.player_w, h = i.height || m.player_h, dur = i.duration || m.player_dur;
   const label = m.kind === 'Direct' ? (i.audio_only ? 'audio' : 'file') : m.kind.toLowerCase();
-  const tagClass = m.kind === 'Dash' ? 'dash' : (i.audio_only ? 'audio' : '');
+  const tagClass = i.audio_only ? 'audio' : '';
   const sub = [`<span class="tag ${tagClass}">${label}</span>`, esc(m.host)];
   const len = dur ? (i.live ? 'live' : clock(dur)) : '';
   if (m.state === 'checking') {
@@ -325,14 +326,18 @@ function mediaCard(t, m) {
     sub.push(`${i.qualities.length} ${i.qualities.length === 1 ? 'quality' : 'qualities'}`);
     // Said once on the card, not on every row, where it was cut short.
     if (i.separate_audio) sub.push('separate sound track');
-    rows = i.qualities.map((q, n) => `
+    // A DASH row names its track, so two rows of one height stay apart.
+    rows = i.qualities.map((q, n) => {
+      const res = i.audio_only ? 'audio' : resLabel(q.width, q.height);
+      return `
       <div class="row">
-        <b class="${n === 0 ? 'top' : ''}">${resLabel(q.width, q.height)}</b>
+        <b class="${n === 0 ? 'top' : ''}">${res}</b>
         <span>${q.bandwidth ? rate(q.bandwidth) : ''}</span>
         <span class="sz">${q.est_size ? '~' + bytes(q.est_size) : ''}</span>
         ${n === 0 ? previewBtn(m, name) : '<span class="empty"></span>'}
-        ${downloadBtn(m, { height: q.height || '', label: resLabel(q.width, q.height), go: n === 0 })}
-      </div>`).join('');
+        ${downloadBtn(m, { height: q.height || '', format: q.id || '', label: res, go: n === 0 })}
+      </div>`;
+    }).join('');
   } else {
     const res = h ? resLabel(w, h) : (i.audio_only ? 'audio' : label);
     rows = `
@@ -358,10 +363,16 @@ function groupOf(m) {
 function renderMedia() {
   const t = activeTab();
   const items = t ? state.media[t.id] || [] : [];
-  const ready = items.filter((m) => m.state === 'ready').length;
+  // The count says everything listed, so it never reads 0 while a card is
+  // showing under Unidentified.
   const checking = items.filter((m) => m.state === 'checking').length;
+  const odd = items.filter((m) => groupOf(m) === 'unidentified').length;
+  const found = items.length - checking;
+  const facts = [`${found} found on this page`];
+  if (odd) facts.push(`${odd} under Unidentified`);
+  if (checking) facts.push(`${checking} still being checked`);
   $('media-intro').textContent = items.length
-    ? `${ready} found on this page${checking ? `, ${checking} still being checked` : ''}. Each one was checked with the server.`
+    ? `${facts.join(', ')}. Each one was checked with the server.`
     : 'Nothing yet. Start playing the video on the page and it will show up here with its qualities. Ads are left out.';
   const by = {};
   for (const m of items) (by[groupOf(m)] ||= []).push(m);

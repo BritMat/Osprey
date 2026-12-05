@@ -4,8 +4,8 @@
 //! [`inspect`] fetches the first bytes of a candidate and decides from the
 //! status, the content type and the bytes themselves:
 //!
-//! - an HLS playlist: every quality is listed with its resolution,
-//!   bitrate, duration and estimated size
+//! - an HLS playlist or a DASH manifest: every quality is listed with its
+//!   resolution, bitrate, duration and estimated size
 //! - a video or audio file: its size, and for MP4 its resolution and
 //!   duration, read from the file header
 //! - anything else (an error page, an image, a template URL, a tiny ad
@@ -17,6 +17,7 @@
 use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use serde::Serialize;
 
+use crate::dash;
 use crate::detect::MediaKind;
 use crate::error::{Error, Result};
 use crate::hls::{self, Playlist};
@@ -33,8 +34,13 @@ pub fn too_small(size: u64, audio: bool) -> bool {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Quality {
-    /// The variant playlist.
+    /// The variant playlist. For DASH, the manifest with `#track=` and
+    /// the track's id after it, since DASH tracks have no address of
+    /// their own.
     pub url: String,
+    /// DASH only: the track's id, which the download asks for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     /// Bits per second, as the playlist states it.
@@ -55,11 +61,12 @@ pub struct MediaInfo {
     pub duration: Option<f64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    /// HLS qualities, best first.
+    /// HLS or DASH qualities, best first.
     pub qualities: Vec<Quality>,
     pub separate_audio: bool,
     pub live: bool,
-    /// Why it cannot be saved, when it cannot (DRM, DASH for now).
+    /// Why it cannot be saved, when it cannot (DRM, a live DASH stream
+    /// without a timeline).
     pub blocked: Option<String>,
     pub audio_only: bool,
 }
@@ -131,9 +138,7 @@ pub async fn inspect(client: &reqwest::Client, url: &str) -> Result<Verdict> {
         return inspect_hls(client, &final_url, &body, total, ct).await;
     }
     if ctv.contains("dash+xml") || text_start.contains("<MPD") {
-        let mut info = base(&final_url, MediaKind::Dash, ct);
-        info.blocked = Some("DASH streams are not supported yet".into());
-        return Ok(Verdict::Media(Box::new(info)));
+        return inspect_dash(client, &final_url, &body, total, ct).await;
     }
 
     let magic = sniff_magic(&body);
@@ -228,6 +233,7 @@ async fn inspect_hls(
                 .iter()
                 .map(|v| Quality {
                     url: v.uri.to_string(),
+                    id: None,
                     width: v.resolution.map(|r| r.0),
                     height: v.resolution.map(|r| r.1),
                     bandwidth: v.bandwidth,
@@ -248,6 +254,101 @@ async fn inspect_hls(
         }
     }
     Ok(Verdict::Media(Box::new(info)))
+}
+
+async fn inspect_dash(
+    client: &reqwest::Client,
+    url: &str,
+    first: &[u8],
+    total: Option<u64>,
+    ct: Option<String>,
+) -> Result<Verdict> {
+    // Manifests are small, but fetch the whole thing if the peek cut it.
+    let parsed = if total.is_some_and(|t| t > first.len() as u64) {
+        dash::load(client, url).await.map(|(m, _)| m)
+    } else {
+        url::Url::parse(url)
+            .map_err(Error::from)
+            .and_then(|base| dash::parse(&String::from_utf8_lossy(first), &base))
+    };
+    Ok(match parsed {
+        Ok(m) => dash_info(url, ct, &m),
+        Err(e) => dash_problem(url, ct, e),
+    })
+}
+
+/// A manifest that cannot be fetched from. DRM and the kinds BM Osprey
+/// cannot fetch yet are listed with the reason. Anything else is dropped.
+fn dash_problem(url: &str, ct: Option<String>, e: Error) -> Verdict {
+    let mut info = base(url, MediaKind::Dash, ct);
+    match e {
+        Error::Drm(why) => info.blocked = Some(format!("DRM protected ({why}), cannot be saved")),
+        Error::Unsupported(why) => info.blocked = Some(why),
+        other => return Verdict::Skip(format!("broken DASH manifest: {other}")),
+    }
+    Verdict::Media(Box::new(info))
+}
+
+/// Lists a manifest's qualities the way an HLS master is listed. The
+/// estimated size of a video quality includes its sound track.
+fn dash_info(url: &str, ct: Option<String>, m: &dash::Manifest) -> Verdict {
+    let mut info = base(url, MediaKind::Dash, ct);
+    info.live = m.live;
+    info.duration = m.length();
+    let choice = match dash::choose(m, None, None) {
+        Ok(c) => c,
+        Err(e) => return dash_problem(url, info.content_type, e),
+    };
+    info.audio_only = choice.video.is_empty();
+    info.separate_audio = !info.audio_only && !choice.audio.is_empty();
+    let sound = choice.audio.first().map_or(0, |a| a.bandwidth);
+    // Qualities come from the period the download starts with.
+    let picked = choice.video.first().or(choice.audio.first()).copied();
+    let period = m.periods.iter().find(|p| {
+        p.tracks
+            .iter()
+            .any(|t| picked.is_some_and(|c| std::ptr::eq(c, t)))
+    });
+    let want = if info.audio_only {
+        dash::Content::Audio
+    } else {
+        dash::Content::Video
+    };
+    let (duration, live) = (info.duration, info.live);
+    let size_of = |bandwidth: u64| {
+        duration
+            .filter(|_| !live)
+            .map(|d| (bandwidth as f64 * d / 8.0) as u64)
+    };
+    let mut q: Vec<Quality> = period
+        .into_iter()
+        .flat_map(|p| &p.tracks)
+        .filter(|t| t.content == want && t.drm.is_none())
+        .map(|t| {
+            let with_sound = if want == dash::Content::Video && !t.muxed {
+                sound
+            } else {
+                0
+            };
+            Quality {
+                url: format!("{url}#track={}", t.id),
+                id: Some(t.id.clone()),
+                width: t.width,
+                height: t.height,
+                bandwidth: t.bandwidth,
+                codecs: t.codecs.clone(),
+                est_size: size_of(t.bandwidth + with_sound),
+            }
+        })
+        .collect();
+    q.sort_by_key(|v| std::cmp::Reverse((v.height, v.bandwidth)));
+    q.dedup_by(|a, b| a.height == b.height && a.bandwidth == b.bandwidth);
+    if let Some(best) = q.first() {
+        info.width = best.width;
+        info.height = best.height;
+    }
+    info.qualities = q;
+    Verdict::Media(Box::new(info))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

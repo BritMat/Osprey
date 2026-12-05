@@ -1,8 +1,65 @@
 # Progress
 
-Last updated: 2 Dec 2026, by Claude in a cloud session (no Windows build).
+Last updated: 5 Dec 2026, by Claude in a cloud session (no Windows build).
 
-## v0.2.0, branch `v0.2-polish`
+## v0.3.0, branch `v0.3-dash`: DASH (build plan item 3)
+
+v0.2.0 is released (tag `v0.2.0`, four builds on the release page, release
+run green). Bristo asked for the next update.
+
+Done:
+
+- `osprey-core/src/dash/mpd.rs` reads a manifest: SegmentTemplate with
+  `$Number$` or `$Time$`, with or without a SegmentTimeline, SegmentList
+  with addresses or byte ranges, SegmentBase or a bare BaseURL. Settings
+  and BaseURLs inherit from Period down to Representation. DRM is named
+  (Widevine, PlayReady, FairPlay, ClearKey). Prefixes a manifest forgets
+  to declare (`mspr:`) and piece lengths like `2000000.0` are accepted.
+- `dash/mod.rs` picks the video like HLS does (best at or below the
+  height, MP4 before WebM at one height), the main sound track, or exactly
+  the track a row names (`HlsOptions::track`, yt-dlp's `dash-<id>` too).
+  Pieces go through the HLS piece downloader, whole files through the
+  multi connection downloader, and `finish_stream` joins them.
+- `dash/sidx.rs` reads a whole-file track's index box, and
+  `dash::read_indexes` turns such tracks into byte range pieces for the
+  preview, so VK and YouTube style manifests preview with sound.
+- Preview: `dash::preview_plan` makes HLS playlists from the manifest and
+  `Preview::open_set` serves them (`/j/<token>/<name>`), `media_preview`
+  in `main.rs` uses them.
+- Media panel: DASH rows send their track id, the count includes items
+  under Unidentified, yt-dlp DASH formats are shown. `Target` carries
+  `track` and `ext` (sound only saves as M4A, or WebM for Opus).
+- yt-dlp DASH formats use `manifest_url`. Without one (manifest written
+  into the page) the format is left out.
+- Each quality of a stream gets its own work folder (`work_key` in
+  `lib.rs`). An unfinished `osprey get --quality` stream from 0.2.0 starts
+  again. The app keeps no downloads across restarts, so it is not affected.
+- A stream with a part that is all DRM is refused as a whole.
+- `osprey probe` lists DASH tracks.
+- Version 0.3.0, CHANGELOG, ROADMAP, README, CLAUDE.md known gaps.
+
+Checked:
+
+- fmt, clippy with `-D warnings`, all tests (new: parser, picker, sidx,
+  preview, app target and download tests, and end-to-end engine tests that
+  make DASH streams with ffmpeg and check the result with ffprobe).
+- The engine test for `read_indexes` checks that the byte ranges read from
+  each `sidx` box are exactly the ones ffmpeg listed in its own manifest.
+- Preview playlists for all four layouts played in Chrome with
+  `ui/vendor/hls.min.js`: picture and sound decoded, full length, seeking
+  near the end works, no hls.js errors.
+- 60 sample manifests (shaka-player, dash.js, yt-dlp test data) all read
+  with `osprey probe`. The three mixed clear and DRM samples are refused.
+- Interface checks: 17 of 17 (two new ones for DASH rows and the count).
+
+Not tested: a real VK or ok.ru page, the app window, and the app's preview
+server playing a DASH stream (its unit test serves the playlists, but the
+Chrome playback test loaded them from a plain local server).
+
+Next: Bristo runs `dev page` on a VK or ok.ru episode with this build and
+sends the report. Then item 4 (previews that play like 1DM's).
+
+## v0.2.0, branch `v0.2-polish` (released 3 Dec 2026)
 
 Bristo asked for the next release: better interaction, speed and polish,
 keeping the look he approved.

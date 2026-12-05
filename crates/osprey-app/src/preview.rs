@@ -43,8 +43,9 @@ struct Image {
 struct Session {
     client: reqwest::Client,
     created: Instant,
-    /// A playlist made here that joins a video and its separate audio.
-    joined: Option<String>,
+    /// Playlists made here, by name: one that joins a video and its
+    /// separate audio (named ""), or the ones made from a DASH manifest.
+    made: HashMap<String, String>,
 }
 
 pub struct Preview {
@@ -97,8 +98,34 @@ impl Preview {
     /// Makes `client` (which carries the tab's identity) usable for a
     /// preview and returns the address the player should load `target` from.
     pub fn open(&self, client: reqwest::Client, target: &str) -> String {
-        let token = self.add_session(client, None);
+        let token = self.add_session(client, HashMap::new());
         proxied(self.addr, &token, target)
+    }
+
+    /// For a DASH stream: HLS playlists made from its manifest, so hls.js
+    /// plays it. `files` holds `master.m3u8`, which names the others by
+    /// their names, so the player finds them next to it. Every piece goes
+    /// through this server like any other preview.
+    pub fn open_set(
+        &self,
+        client: reqwest::Client,
+        base: &Url,
+        files: Vec<(String, String)>,
+    ) -> String {
+        let token = self.token();
+        let made = files
+            .into_iter()
+            .map(|(name, text)| {
+                let text = if name == "master.m3u8" {
+                    text
+                } else {
+                    rewrite_playlist(&text, base, self.addr, &token)
+                };
+                (name, text)
+            })
+            .collect();
+        self.insert_session(token.clone(), client, made);
+        format!("http://{}/j/{token}/master.m3u8", self.addr)
     }
 
     /// The same for a video and audio kept in separate streams. The player
@@ -109,7 +136,11 @@ impl Preview {
             &proxied(self.addr, &token, video),
             &proxied(self.addr, &token, audio),
         );
-        self.insert_session(token.clone(), client, Some(text));
+        self.insert_session(
+            token.clone(),
+            client,
+            HashMap::from([(String::new(), text)]),
+        );
         format!("http://{}/j/{token}", self.addr)
     }
 
@@ -155,13 +186,18 @@ impl Preview {
         }
     }
 
-    fn add_session(&self, client: reqwest::Client, joined: Option<String>) -> String {
+    fn add_session(&self, client: reqwest::Client, made: HashMap<String, String>) -> String {
         let token = self.token();
-        self.insert_session(token.clone(), client, joined);
+        self.insert_session(token.clone(), client, made);
         token
     }
 
-    fn insert_session(&self, token: String, client: reqwest::Client, joined: Option<String>) {
+    fn insert_session(
+        &self,
+        token: String,
+        client: reqwest::Client,
+        made: HashMap<String, String>,
+    ) {
         let mut sessions = self.sessions.lock().expect("sessions");
         sessions.retain(|_, s| s.created.elapsed() < Duration::from_secs(3 * 3600));
         if sessions.len() >= MAX_SESSIONS {
@@ -178,7 +214,7 @@ impl Preview {
             Session {
                 client,
                 created: Instant::now(),
-                joined,
+                made,
             },
         );
     }
@@ -228,13 +264,15 @@ impl Preview {
         if let Some(token) = local.path().strip_prefix("/i/") {
             return self.serve_image(&mut sock, token).await;
         }
-        if let Some(token) = local.path().strip_prefix("/j/") {
+        if let Some(rest) = local.path().strip_prefix("/j/") {
+            // /j/<token> or /j/<token>/<name>
+            let (token, name) = rest.split_once('/').unwrap_or((rest, ""));
             let text = self
                 .sessions
                 .lock()
                 .expect("sessions")
                 .get(token)
-                .and_then(|s| s.joined.clone());
+                .and_then(|s| s.made.get(name).cloned());
             return match text {
                 Some(text) => {
                     reply(
@@ -522,6 +560,44 @@ mod tests {
         assert!(out.contains("URI=\"http://127.0.0.1:5555/p/tok?u=https%3A%2F%2Fcdn.test%2Fshow%2Fep1%2Finit.mp4\""), "{out}");
         assert!(out.contains("\nhttp://127.0.0.1:5555/p/tok?u=https%3A%2F%2Fcdn.test%2Fshow%2Fep1%2Fseg0.ts%3Fsig%3Da%26b%3Dc\n"), "{out}");
         assert!(out.starts_with("#EXTM3U\n"));
+    }
+
+    #[tokio::test]
+    async fn dash_previews_are_served_as_made_playlists() {
+        let p = Preview::start().await.unwrap();
+        let base = Url::parse("https://cdn.test/v/manifest.mpd").unwrap();
+        let files = vec![
+            ("master.m3u8".to_string(), "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv0.m3u8\n".to_string()),
+            ("v0.m3u8".to_string(), "#EXTM3U\n#EXT-X-MAP:URI=\"https://cdn.test/v/init.mp4\"\n#EXTINF:4,\nhttps://cdn.test/v/1.m4s\n#EXT-X-ENDLIST\n".to_string()),
+        ];
+        let master = p.open_set(reqwest::Client::new(), &base, files);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let get = |u: String| {
+            let client = client.clone();
+            async move {
+                let r = client.get(u).send().await.unwrap();
+                (r.status().as_u16(), r.text().await.unwrap())
+            }
+        };
+        let (status, text) = get(master.clone()).await;
+        assert_eq!(status, 200);
+        assert!(
+            text.ends_with("\nv0.m3u8\n"),
+            "the master is left as it is: {text}"
+        );
+        let (status, text) = get(master.replace("master.m3u8", "v0.m3u8")).await;
+        assert_eq!(status, 200);
+        let token = master.split('/').nth(4).unwrap();
+        assert!(
+            text.contains(&format!("/p/{token}?u=https%3A%2F%2Fcdn.test%2Fv%2F1.m4s")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("URI=\"http://{}/p/{token}?u=", p.addr)),
+            "{text}"
+        );
+        let (status, _) = get(master.replace("master.m3u8", "other.m3u8")).await;
+        assert_eq!(status, 403);
     }
 
     #[tokio::test]

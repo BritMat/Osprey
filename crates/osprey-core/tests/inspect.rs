@@ -232,3 +232,109 @@ async fn junk_is_dropped_with_a_reason() {
     );
     assert!(r.contains("image/jpeg"), "{r}");
 }
+
+const DASH: &str = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT24M"><Period>
+  <AdaptationSet contentType="video" mimeType="video/mp4">
+    <SegmentTemplate timescale="1" duration="4" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Number$.m4s"/>
+    <Representation id="v1" bandwidth="1000000" width="854" height="480" codecs="avc1.4d401f"/>
+    <Representation id="v2" bandwidth="4872000" width="1920" height="1080" codecs="avc1.640028"/>
+  </AdaptationSet>
+  <AdaptationSet contentType="audio" mimeType="audio/mp4">
+    <SegmentTemplate timescale="1" duration="4" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Number$.m4s"/>
+    <Representation id="a1" bandwidth="128000" codecs="mp4a.40.2"/>
+  </AdaptationSet>
+</Period></MPD>"#;
+
+#[tokio::test]
+async fn dash_lists_every_quality_with_size() {
+    let drm = DASH.replace(
+        "<AdaptationSet contentType=\"video\"",
+        "<AdaptationSet contentType=\"video\"><ContentProtection schemeIdUri=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"/></AdaptationSet><AdaptationSet contentType=\"video\"",
+    );
+    let sound_only = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT60S"><Period>
+      <AdaptationSet mimeType="audio/mp4"><Representation id="a" bandwidth="96000"><BaseURL>a.m4a</BaseURL></Representation></AdaptationSet>
+      </Period></MPD>"#;
+    let locked = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT60S"><Period>
+      <AdaptationSet mimeType="video/mp4"><ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+      <Representation id="v" bandwidth="1" height="720"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>"#;
+    let site: Site = HashMap::from([
+        // A generic type and no extension, as many players serve it.
+        (
+            "/api/manifest",
+            ("application/octet-stream", DASH.as_bytes().to_vec()),
+        ),
+        ("/mixed.mpd", ("application/dash+xml", drm.into_bytes())),
+        (
+            "/sound.mpd",
+            ("application/dash+xml", sound_only.as_bytes().to_vec()),
+        ),
+        (
+            "/locked.mpd",
+            ("application/dash+xml", locked.as_bytes().to_vec()),
+        ),
+        (
+            "/broken.mpd",
+            ("application/dash+xml", b"<MPD><nope".to_vec()),
+        ),
+    ]);
+    let addr = serve(site).await;
+    let c = reqwest::Client::new();
+
+    let m = media(
+        inspect(&c, &format!("http://{addr}/api/manifest"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(m.kind, MediaKind::Dash);
+    assert_eq!(m.blocked, None);
+    assert_eq!(m.duration, Some(1440.0));
+    assert!(m.separate_audio && !m.audio_only && !m.live);
+    let rows: Vec<_> = m
+        .qualities
+        .iter()
+        .map(|q| (q.height, q.id.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(Some(1080), Some("v2")), (Some(480), Some("v1"))]
+    );
+    // 4.872 Mbit/s of video and 128 kbit/s of sound for 24 minutes.
+    assert_eq!(m.qualities[0].est_size, Some(900_000_000));
+    assert!(m.qualities[0].url.ends_with("/api/manifest#track=v2"));
+    assert_eq!((m.width, m.height), (Some(1920), Some(1080)));
+
+    // A DRM set next to clear ones: only the clear ones are listed.
+    let m = media(
+        inspect(&c, &format!("http://{addr}/mixed.mpd"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(m.blocked, None);
+    assert_eq!(m.qualities.len(), 2);
+
+    let m = media(
+        inspect(&c, &format!("http://{addr}/sound.mpd"))
+            .await
+            .unwrap(),
+    );
+    assert!(m.audio_only);
+    assert_eq!(m.qualities[0].est_size, Some(720_000));
+
+    let m = media(
+        inspect(&c, &format!("http://{addr}/locked.mpd"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        m.blocked.as_deref(),
+        Some("DRM protected (Widevine), cannot be saved")
+    );
+
+    let r = skip(
+        inspect(&c, &format!("http://{addr}/broken.mpd"))
+            .await
+            .unwrap(),
+    );
+    assert!(r.contains("broken DASH manifest"), "{r}");
+}

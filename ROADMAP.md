@@ -56,7 +56,10 @@
 
 ## v0.3 DASH and smarter downloads
 
-- [ ] DASH (.mpd) manifests: SegmentTemplate, SegmentList and SegmentBase
+- [x] DASH (.mpd) manifests: SegmentTemplate, SegmentList and SegmentBase,
+      with previews (done in 0.3.0)
+- [ ] DASH that is live without a timeline, in several parts made of whole
+      files, or encrypted with plain AES-128 (DASH-SEA)
 - [ ] Pick audio language and subtitle tracks
 - [ ] Download subtitles (WebVTT) and mux them in
 - [ ] Live streams: keep polling the playlist until it ends or the user stops
