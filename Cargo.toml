@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/osprey-core", "crates/osprey-cli", "crates/osprey-app"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["Bristo Mathew <reach.bristo@gmail.com>"]
