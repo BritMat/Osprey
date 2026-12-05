@@ -56,6 +56,12 @@ Not tested: a real VK or ok.ru page, the app window, and the app's preview
 server playing a DASH stream (its unit test serves the playlists, but the
 Chrome playback test loaded them from a plain local server).
 
+Where it stands: PR #2 (`v0.3-dash` into main) is open and CI is green on
+Windows, macOS and Linux, with ffmpeg installed on Linux so the DASH tests
+really run there. The merge could not be done from the cloud session.
+Bristo merges PR #2, then publishes release v0.3.0 (tag `v0.3.0` on main)
+on GitHub, which starts the release build.
+
 Next: Bristo runs `dev page` on a VK or ok.ru episode with this build and
 sends the report. Then item 4 (previews that play like 1DM's).
 
