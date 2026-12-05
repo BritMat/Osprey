@@ -1,5 +1,35 @@
 # Changes
 
+## v0.3.0
+
+DASH streams (.mpd) can now be saved and previewed.
+
+- All three ways a DASH manifest lists its pieces work: numbered or timed
+  addresses (SegmentTemplate, with or without a timeline), plain lists of
+  addresses or byte ranges (SegmentList), and tracks that are one whole
+  file (SegmentBase). The video and its separate sound are joined into
+  one MP4.
+- The Media panel lists every quality of a DASH stream with its size, and
+  each row saves exactly that quality.
+- DASH previews play with sound in the panel, also when each track is one
+  whole file, by reading the file's own index of pieces.
+- DASH formats found by yt-dlp are listed and can be saved, with the sound
+  from the same manifest.
+- A sound track saved on its own is an M4A, or a WebM when it is Opus or
+  Vorbis, which an M4A cannot hold.
+- Two qualities of one stream no longer share a folder of pieces, so
+  resuming one can never mix in pieces of the other. An unfinished
+  `osprey get --quality` stream from 0.2.0 starts again from the beginning.
+- The count at the top of the Media panel includes the items under
+  Unidentified, so it no longer reads 0 while a card is showing.
+- DRM protected DASH is refused with the name of the system, as HLS is.
+  A stream with one protected part is refused as a whole, so you never
+  end up with only the clear part, which is often the ads.
+
+Tested with streams made by ffmpeg in every layout and with 60 sample
+manifests published by shaka-player, dash.js and yt-dlp. Not yet tried on
+VK or ok.ru pages in the app.
+
 ## v0.2.0
 
 A steadier, lighter interface that is easier to use with a keyboard.
