@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
+use osprey_core::dash;
 use osprey_core::filter::{self, parse_size};
 use osprey_core::hls::{self, Playlist};
 use osprey_core::privacy::{self as privacy_mod, Privacy, Route};
@@ -631,6 +632,43 @@ async fn cmd_probe(url: &str, req: &RequestArgs) -> Result<()> {
             }
             Playlist::Media(p) => segments = Some((p.segments.len(), p.duration(), p.ended)),
         }
+    }
+    if info.kind == MediaKind::Dash {
+        let (m, _) = dash::load(&client, &info.final_url).await?;
+        let line = |t: &dash::Track| {
+            let drm = t
+                .drm
+                .as_ref()
+                .map(|d| format!(", DRM ({d})"))
+                .unwrap_or_default();
+            format!("{} (track {}{drm})", t.describe(), t.id)
+        };
+        let all = || m.periods.iter().flat_map(|p| &p.tracks);
+        variants = all()
+            .filter(|t| t.content == dash::Content::Video)
+            .map(line)
+            .collect();
+        audio = all()
+            .filter(|t| t.content == dash::Content::Audio)
+            .map(|t| match &t.lang {
+                Some(lang) => format!("{lang}, {}", line(t)),
+                None => line(t),
+            })
+            .collect();
+        let pieces = match dash::choose(&m, None, None) {
+            Ok(c) => c
+                .video
+                .iter()
+                .chain(&c.audio)
+                .next()
+                .map(|t| match &t.pieces {
+                    dash::Pieces::List { pieces, .. } => pieces.len(),
+                    dash::Pieces::File(_) => 1,
+                })
+                .unwrap_or(0),
+            Err(_) => 0,
+        };
+        segments = Some((pieces, m.length().unwrap_or(0.0), !m.live));
     }
 
     if req.json {

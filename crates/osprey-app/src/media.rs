@@ -50,7 +50,8 @@ const TOOLS_CHECK: Duration = Duration::from_secs(6 * 60 * 60);
 pub enum ItemState {
     Checking,
     Ready,
-    /// Real media that cannot be saved (DRM, DASH for now).
+    /// Real media that cannot be saved (DRM, a live DASH stream without
+    /// a timeline).
     Blocked,
 }
 
@@ -138,6 +139,22 @@ pub struct Target {
     pub audio: Option<SeparateAudio>,
     pub height: Option<u32>,
     pub tag: Option<String>,
+    /// DASH: the track to fetch, when a row named one.
+    pub track: Option<String>,
+    /// The file type to save as, when the format decides it (sound only).
+    pub ext: Option<String>,
+}
+
+/// The file type for sound on its own. An M4A cannot hold Opus or Vorbis,
+/// so those go in WebM.
+fn sound_ext(container: Option<&str>, codecs: Option<&str>) -> &'static str {
+    let codecs = codecs.unwrap_or("").to_ascii_lowercase();
+    match container {
+        Some("webm" | "weba") => "webm",
+        _ if codecs.contains("opus") || codecs.contains("vorbis") => "webm",
+        Some("m4a" | "mp4" | "aac") | None => "m4a",
+        _ => "mka",
+    }
 }
 
 impl MediaItem {
@@ -147,10 +164,20 @@ impl MediaItem {
             return Err(why);
         }
         let Some(extracted) = &self.extracted else {
+            let dash = self.kind == MediaKind::Dash;
+            let sound_only = self.info.as_ref().is_some_and(|i| i.audio_only);
+            let codecs = self
+                .info
+                .as_ref()
+                .and_then(|i| i.qualities.first())
+                .and_then(|q| q.codecs.as_deref());
             return Ok(Target {
                 url: self.url.clone(),
                 kind: self.kind,
                 sent: self.sent.clone(),
+                // A quality row of a DASH item names its track.
+                track: format.filter(|_| dash).map(str::to_string),
+                ext: (dash && sound_only).then(|| sound_ext(None, codecs).to_string()),
                 ..Default::default()
             });
         };
@@ -159,8 +186,27 @@ impl MediaItem {
             .iter()
             .find(|f| Some(f.id.as_str()) == format)
             .ok_or("that format is no longer listed")?;
+        // Two choices at one height would save to the same name.
+        let shared = extracted
+            .formats
+            .iter()
+            .any(|f| f.id != format.id && f.height == format.height && !f.audio_only);
+        let tag = shared.then(|| format.codec_name.clone()).flatten();
         if format.kind == MediaKind::Dash {
-            return Err("DASH streams are not supported yet".to_string());
+            // The manifest has the sound, so nothing is joined here. The
+            // track is named, so the right one is fetched.
+            return Ok(Target {
+                url: format.url.clone(),
+                kind: MediaKind::Dash,
+                sent: capture::reusable(format.headers.clone()),
+                audio: None,
+                height: format.height,
+                tag,
+                track: Some(format.id.clone()),
+                ext: format.audio_only.then(|| {
+                    sound_ext(format.ext.as_deref(), format.audio_codec.as_deref()).to_string()
+                }),
+            });
         }
         let audio = format
             .pairs_with
@@ -171,18 +217,14 @@ impl MediaItem {
                 kind: a.kind,
                 ext: ytdlp::joined_ext(format, a).to_string(),
             });
-        // Two choices at one height would save to the same name.
-        let shared = extracted
-            .formats
-            .iter()
-            .any(|f| f.id != format.id && f.height == format.height && !f.audio_only);
         Ok(Target {
             url: format.url.clone(),
             kind: format.kind,
             sent: capture::reusable(format.headers.clone()),
             audio,
             height: format.height,
-            tag: shared.then(|| format.codec_name.clone()).flatten(),
+            tag,
+            ..Default::default()
         })
     }
 }
@@ -820,6 +862,8 @@ fn spawn_check(app: AppHandle, tab: u32, url: String, page: String, sent: Vec<(S
             audio: None,
             tag: None,
             file_name: None,
+            track: None,
+            ext: None,
         };
         let cookies = downloads::cookies_for(&app, &req).await;
         let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
@@ -1094,7 +1138,89 @@ mod tests {
         assert_eq!(t.audio, None);
         assert!(item.target(Some("gone")).is_err());
         assert!(item.target(None).is_err(), "the page itself is not media");
-        assert!(item.target(Some("d")).is_err(), "no DASH until item 3");
+    }
+
+    #[test]
+    fn a_dash_format_names_its_track_and_brings_its_own_sound() {
+        let mut item = extracted_item();
+        let x = item.extracted.as_mut().unwrap();
+        x.formats[1].height = Some(720);
+        x.formats[1].video_only = true;
+        x.formats[1].pairs_with = Some("dash-a".into());
+        let mut sound = x.formats[1].clone();
+        sound.id = "dash-a".into();
+        sound.height = None;
+        sound.video_only = false;
+        sound.audio_only = true;
+        sound.pairs_with = None;
+        sound.ext = Some("webm".into());
+        sound.audio_codec = Some("opus".into());
+        x.formats.push(sound);
+
+        let t = item.target(Some("d")).unwrap();
+        assert_eq!(
+            (t.kind, t.url.as_str()),
+            (MediaKind::Dash, "https://cdn.test/d")
+        );
+        assert_eq!(t.track.as_deref(), Some("d"));
+        assert_eq!(t.height, Some(720));
+        assert_eq!(t.audio, None, "the manifest has the sound");
+        assert_eq!(t.ext, None);
+
+        let t = item.target(Some("dash-a")).unwrap();
+        assert_eq!(t.track.as_deref(), Some("dash-a"));
+        assert_eq!(t.ext.as_deref(), Some("webm"), "Opus cannot go in an M4A");
+    }
+
+    #[test]
+    fn a_captured_dash_row_names_its_track() {
+        let mut item = engine_item_checked("https://cdn.test/v/manifest.mpd", MediaKind::Dash);
+        let t = item.target(Some("v720")).unwrap();
+        assert_eq!(
+            (t.kind, t.track.as_deref()),
+            (MediaKind::Dash, Some("v720"))
+        );
+        assert_eq!(t.ext, None);
+        item.info.as_mut().unwrap().audio_only = true;
+        assert_eq!(item.target(None).unwrap().ext.as_deref(), Some("m4a"));
+        // HLS rows go by height, as before.
+        let hls = engine_item_checked("https://cdn.test/v/master.m3u8", MediaKind::Hls);
+        assert_eq!(hls.target(Some("x")).unwrap().track, None);
+        assert_eq!(sound_ext(None, Some("opus")), "webm");
+        assert_eq!(sound_ext(Some("ogg"), None), "mka");
+    }
+
+    /// An item the server check has looked at, with no qualities.
+    fn engine_item_checked(url: &str, kind: MediaKind) -> MediaItem {
+        MediaItem {
+            url: url.into(),
+            kind,
+            page: "https://site.test/watch".into(),
+            name: "manifest".into(),
+            host: "cdn.test".into(),
+            state: ItemState::Ready,
+            info: Some(MediaInfo {
+                url: url.into(),
+                kind,
+                content_type: None,
+                size: None,
+                duration: Some(60.0),
+                width: None,
+                height: None,
+                qualities: Vec::new(),
+                separate_audio: false,
+                live: false,
+                blocked: None,
+                audio_only: false,
+            }),
+            player_w: None,
+            player_h: None,
+            player_dur: None,
+            source: Source::Engine,
+            captured: None,
+            sent: Vec::new(),
+            extracted: None,
+        }
     }
 
     fn split_card() -> MediaItem {

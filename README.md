@@ -2,7 +2,7 @@
 
 A cross platform media grabber for Windows, macOS and Linux, inspired by 1DM+ on Android.
 
-It finds the media on a page, downloads it fast over several connections, and when a video arrives in hundreds of small pieces (HLS streams) it fetches every piece, decrypts the ones that use standard AES-128, puts them back in order and merges video and audio into one normal MP4. It can then convert the result to other formats.
+It finds the media on a page, downloads it fast over several connections, and when a video arrives in hundreds of small pieces (HLS or DASH streams) it fetches every piece, decrypts the ones that use standard AES-128, puts them back in order and merges video and audio into one normal MP4. It can then convert the result to other formats.
 
 The engine is a plain Rust library (`osprey-core`) with no UI, so the same code can power the command line tool today, a desktop app next, and BM Aegis later.
 
@@ -12,6 +12,7 @@ The engine is a plain Rust library (`osprey-core`) with no UI, so the same code 
 - Multi connection downloads for normal files, split into parts that download in parallel
 - Resume after a crash or a dropped connection, for both files and streams
 - HLS streams (.m3u8): picks the best quality or the one you ask for, grabs separate audio tracks, handles byte range playlists and fMP4 init sections
+- DASH streams (.mpd): numbered or timed piece addresses (SegmentTemplate, with or without a SegmentTimeline), lists of pieces or byte ranges (SegmentList), and tracks that are one whole file (SegmentBase). The video and its separate sound are joined into one MP4. Live DASH works only when the manifest lists its pieces in a timeline
 - AES-128 decryption for the standard clear key encryption most HLS sites use
 - Merging of video and audio with ffmpeg, without re-encoding
 - Conversion to mp4, mkv, webm, mp3, m4a, opus, flac, wav or gif
@@ -24,8 +25,6 @@ The engine is a plain Rust library (`osprey-core`) with no UI, so the same code 
 - **Anonymity** sends everything through Tor, a proxy or a VPN proxy, with encrypted DNS (1.1.1.1, Quad9 or Google) and a generic browser identity. One switch, `--anon`, turns it all on
 
 **BM Osprey Browser**, a desktop browser with all of the above built in: tabs, private tabs, ad blocking, a Media panel that catches what pages play, downloads that look like the page's own player, and a choice of network routes from fast to anonymous. See [The browser](#the-browser).
-
-DASH (.mpd) is detected but not downloaded yet. It is the next big item on the [roadmap](ROADMAP.md).
 
 ### Not supported on purpose
 

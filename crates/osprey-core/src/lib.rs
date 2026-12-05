@@ -7,6 +7,7 @@
 
 pub mod bypass;
 pub mod client;
+pub mod dash;
 pub mod detect;
 pub mod direct;
 pub mod error;
@@ -40,6 +41,19 @@ pub fn env_var(name: &str) -> Option<OsString> {
 pub(crate) fn adopt_old_name(old: &Path, new: &Path) {
     if !new.exists() && old.exists() {
         let _ = std::fs::rename(old, new);
+    }
+}
+
+/// What names a stream's work folder. Two qualities of one stream get a
+/// folder each, so a resume never mixes pieces of different qualities.
+fn work_key(url: &str, opts: &HlsOptions) -> String {
+    match (opts.max_height, &opts.track) {
+        (None, None) => url.to_string(),
+        (height, track) => format!(
+            "{url}\n{}\n{}",
+            height.unwrap_or(0),
+            track.as_deref().unwrap_or("")
+        ),
     }
 }
 
@@ -105,18 +119,31 @@ pub async fn fetch(url: &str, opts: &FetchOptions, progress: ProgressFn) -> Resu
             let stem = sanitize_filename(&stream_name(&info.final_url));
             let dest = resolve_output(opts.output.as_deref(), &format!("{stem}.mp4")).await?;
             let parent = dest.parent().map(Path::to_path_buf).unwrap_or_default();
-            let work = work_dir(&parent, url);
+            let work = work_dir(&parent, &work_key(url, &opts.hls));
 
             let out =
                 hls::download(&clients, &info.final_url, &work, &opts.hls, progress.clone()).await?;
             finish_stream(&out, &dest, &work, progress).await
         }
+        MediaKind::Dash => {
+            let stem = sanitize_filename(&stream_name(&info.final_url));
+            let dest = resolve_output(opts.output.as_deref(), &format!("{stem}.mp4")).await?;
+            let parent = dest.parent().map(Path::to_path_buf).unwrap_or_default();
+            let work = work_dir(&parent, &work_key(url, &opts.hls));
+            let out = dash::download(
+                &clients,
+                &info.final_url,
+                &work,
+                &opts.hls,
+                &opts.direct,
+                progress.clone(),
+            )
+            .await?;
+            finish_stream(&out, &dest, &work, progress).await
+        }
         MediaKind::Page => Err(Error::Unsupported(format!(
             "{url} is a web page, not media. Try `osprey sniff` to list the media on it or `osprey bypass` if it is a short link"
         ))),
-        MediaKind::Dash => Err(Error::Unsupported(
-            "DASH (.mpd) streams are on the roadmap but not supported yet".into(),
-        )),
     }
 }
 
@@ -161,6 +188,18 @@ async fn fetch_track(
                 &info.final_url,
                 dir,
                 &opts.hls,
+                progress.clone(),
+            )
+            .await?;
+            Ok(out.video)
+        }
+        MediaKind::Dash => {
+            let out = dash::download(
+                clients.clone(),
+                &info.final_url,
+                dir,
+                &opts.hls,
+                &opts.direct,
                 progress.clone(),
             )
             .await?;
@@ -380,6 +419,23 @@ mod tests {
 
         let file = dir.path().join("named.mp4");
         assert_eq!(resolve_output(Some(&file), "x.mp4").await.unwrap(), file);
+    }
+
+    #[test]
+    fn each_quality_has_its_own_work_folder() {
+        let url = "https://cdn.test/a/master.m3u8";
+        let mut opts = HlsOptions::default();
+        assert_eq!(
+            work_key(url, &opts),
+            url,
+            "unfinished work from before still resumes"
+        );
+        opts.max_height = Some(720);
+        let hd = work_key(url, &opts);
+        opts.max_height = Some(1080);
+        assert_ne!(work_key(url, &opts), hd);
+        opts.track = Some("v1".into());
+        assert_ne!(work_key(url, &opts), hd);
     }
 
     #[test]

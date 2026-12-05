@@ -890,6 +890,8 @@ fn start_download(
         audio: target.audio,
         tag: target.tag,
         file_name,
+        track: target.track,
+        ext: target.ext,
     };
     let (out, how) = {
         let s = st.settings.lock().expect("settings");
@@ -1503,10 +1505,33 @@ async fn media_preview(
         audio: None,
         tag: None,
         file_name: None,
+        track: None,
+        ext: None,
     };
     let cookies = downloads::cookies_for(&app, &req).await;
     let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
+    // DASH plays through HLS playlists made from its manifest.
+    if target.kind == MediaKind::Dash {
+        use osprey_core::dash::{self, PreviewPlan};
+        let (mut manifest, base) = dash::load(&client, &target.url)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Whole-file tracks (VK and YouTube style) play in pieces from
+        // their index, so the preview has sound.
+        dash::read_indexes(&client, &mut manifest).await;
+        return match dash::preview_plan(&manifest) {
+            Some(PreviewPlan::Playlists(files)) => Ok(PreviewView {
+                url: st.preview.open_set(client, &base, files),
+                kind: MediaKind::Hls,
+            }),
+            Some(PreviewPlan::File(file)) => Ok(PreviewView {
+                url: st.preview.open(client, file.as_str()),
+                kind: MediaKind::Direct,
+            }),
+            None => Err("this stream has no part the preview can play".into()),
+        };
+    }
     // A separate audio track plays alongside when both are streams.
     if let Some(audio) = target
         .audio
@@ -1560,6 +1585,8 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         audio: None,
         tag: None,
         file_name: None,
+        track: None,
+        ext: None,
     };
     let cookies = downloads::cookies_for(&app, &req).await;
     let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());

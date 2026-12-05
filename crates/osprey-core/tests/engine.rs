@@ -59,6 +59,8 @@ async fn handle(mut sock: TcpStream, files: Files) {
     };
     let ctype = if path.ends_with(".m3u8") {
         "application/vnd.apple.mpegurl"
+    } else if path.ends_with(".mpd") {
+        "application/dash+xml"
     } else {
         "application/octet-stream"
     };
@@ -666,4 +668,278 @@ async fn scripts_update_from_their_own_address_and_keep_require_files() {
     let saved = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap();
     std::fs::write(saved.path(), "changed()").unwrap();
     assert!(store.load(&id).is_err());
+}
+
+/// A 6 second DASH stream made by ffmpeg in `dir`, with two video
+/// qualities (320x240 and 160x120) and one sound track. `layout` is
+/// passed to ffmpeg's DASH muxer. Every file is served under /dash/.
+/// None when ffmpeg is not installed or cannot make one.
+async fn dash_stream(dir: &std::path::Path, layout: &[&str]) -> Option<HashMap<String, Vec<u8>>> {
+    let out = dir.join("out.mpd");
+    for codec in ["libx264", "mpeg4"] {
+        let made = tokio::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "testsrc=d=6:s=320x240:r=25"])
+            .args(["-f", "lavfi", "-i", "sine=d=6"])
+            .args(["-map", "0:v", "-map", "0:v", "-map", "1:a"])
+            .args([
+                "-c:v", codec, "-g", "25", "-s:v:1", "160x120", "-c:a", "aac",
+            ])
+            .args(["-f", "dash", "-seg_duration", "2"])
+            .args(["-adaptation_sets", "id=0,streams=v id=1,streams=a"])
+            .args(layout)
+            .arg(&out)
+            .status()
+            .await;
+        if made.is_ok_and(|s| s.success()) {
+            let mut files = HashMap::new();
+            for entry in std::fs::read_dir(dir).ok()? {
+                let path = entry.ok()?.path();
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                files.insert(format!("/dash/{name}"), std::fs::read(&path).ok()?);
+            }
+            return Some(files);
+        }
+    }
+    None
+}
+
+/// What ffprobe says about a file: "video 320x240", "audio", and the
+/// length in whole seconds, rounded.
+async fn streams_of(path: &std::path::Path) -> (Vec<String>, f64) {
+    let out = tokio::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height:format=duration",
+        ])
+        .args(["-of", "json"])
+        .arg(path)
+        .output()
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let streams = v["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| match s["codec_type"].as_str().unwrap() {
+            "video" => format!("video {}x{}", s["width"], s["height"]),
+            other => other.to_string(),
+        })
+        .collect();
+    let length = v["format"]["duration"]
+        .as_str()
+        .and_then(|d| d.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    (streams, length)
+}
+
+async fn fetch_dash(
+    files: HashMap<String, Vec<u8>>,
+    out: &std::path::Path,
+    max_height: Option<u32>,
+    track: Option<&str>,
+) -> std::path::PathBuf {
+    let addr = serve(files).await;
+    let mut opts = osprey_core::FetchOptions {
+        output: Some(out.to_path_buf()),
+        ..Default::default()
+    };
+    opts.hls.max_height = max_height;
+    opts.hls.track = track.map(str::to_string);
+    osprey_core::fetch(
+        &format!("http://{addr}/dash/out.mpd"),
+        &opts,
+        progress::silent(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn dash_streams_of_every_layout_become_one_video() {
+    let layouts: [(&str, &[&str]); 3] = [
+        ("timeline", &["-use_template", "1", "-use_timeline", "1"]),
+        ("numbered", &["-use_template", "1", "-use_timeline", "0"]),
+        ("byte ranges", &["-single_file", "1"]),
+    ];
+    for (name, layout) in layouts {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let Some(files) = dash_stream(&source, layout).await else {
+            eprintln!("skipped, ffmpeg is not installed");
+            return;
+        };
+        let out = dir.path().join("best.mp4");
+        assert_eq!(fetch_dash(files.clone(), &out, None, None).await, out);
+        let (streams, length) = streams_of(&out).await;
+        assert_eq!(streams, ["video 320x240", "audio"], "{name}");
+        assert!((length - 6.0).abs() < 0.6, "{name}: {length} s");
+
+        let small = dir.path().join("small.mp4");
+        fetch_dash(files, &small, Some(120), None).await;
+        assert_eq!(
+            streams_of(&small).await.0,
+            ["video 160x120", "audio"],
+            "{name}"
+        );
+
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+            .filter(|n| n.starts_with(".osprey-"))
+            .collect();
+        assert!(left.is_empty(), "{name}: work folder removed: {left:?}");
+    }
+}
+
+#[tokio::test]
+async fn dash_whole_file_tracks_and_sound_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let Some(mut files) = dash_stream(&source, &["-single_file", "1"]).await else {
+        eprintln!("skipped, ffmpeg is not installed");
+        return;
+    };
+    // Turn the byte range lists into SegmentBase, the way VK and YouTube
+    // describe a track that is one file.
+    let mpd = String::from_utf8(files["/dash/out.mpd"].clone()).unwrap();
+    let whole = regex::Regex::new(r"(?s)<SegmentList.*?</SegmentList>")
+        .unwrap()
+        .replace_all(
+            &mpd,
+            r#"<SegmentBase indexRange="0-0"><Initialization range="0-0"/></SegmentBase>"#,
+        )
+        .into_owned();
+    assert!(whole.contains("SegmentBase") && !whole.contains("SegmentList"));
+    files.insert("/dash/out.mpd".into(), whole.into_bytes());
+
+    let out = dir.path().join("whole.mp4");
+    fetch_dash(files.clone(), &out, Some(240), None).await;
+    let (streams, length) = streams_of(&out).await;
+    assert_eq!(streams, ["video 320x240", "audio"]);
+    assert!((length - 6.0).abs() < 0.6, "{length} s");
+
+    // Naming the sound track fetches the sound alone. ffmpeg numbers the
+    // tracks 0, 1, 2, so the sound is "2".
+    let sound = dir.path().join("sound.m4a");
+    fetch_dash(files, &sound, None, Some("dash-2")).await;
+    assert_eq!(streams_of(&sound).await.0, ["audio"]);
+}
+
+#[tokio::test]
+async fn dash_with_drm_is_refused() {
+    let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT4S"><Period>
+      <AdaptationSet mimeType="video/mp4">
+        <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+        <Representation id="v" bandwidth="1" height="720"><BaseURL>v.mp4</BaseURL></Representation>
+      </AdaptationSet></Period></MPD>"#;
+    let addr = serve(HashMap::from([(
+        "/drm.mpd".to_string(),
+        mpd.as_bytes().to_vec(),
+    )]))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let opts = osprey_core::FetchOptions {
+        output: Some(dir.path().join("x.mp4")),
+        ..Default::default()
+    };
+    let err = osprey_core::fetch(&format!("http://{addr}/drm.mpd"), &opts, progress::silent())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, osprey_core::Error::Drm(s) if s == "Widevine"),
+        "{err}"
+    );
+}
+
+/// Where the `sidx` box sits in an MP4 file, and its size.
+fn sidx_at(file: &[u8]) -> (usize, usize) {
+    let mut at = 0;
+    loop {
+        let size = u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        if &file[at + 4..at + 8] == b"sidx" {
+            return (at, size);
+        }
+        at += size;
+    }
+}
+
+#[tokio::test]
+async fn whole_file_tracks_are_read_in_pieces_from_their_index() {
+    use osprey_core::dash::{self, Pieces, PreviewPlan};
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut files) =
+        dash_stream(dir.path(), &["-single_file", "1", "-global_sidx", "1"]).await
+    else {
+        eprintln!("skipped, ffmpeg is not installed");
+        return;
+    };
+    // The same stream described the way VK and YouTube manifests do it:
+    // one SegmentBase per track that points at the file's index.
+    let listed = String::from_utf8(files["/dash/out.mpd"].clone()).unwrap();
+    let whole = regex::Regex::new(r"(?s)<BaseURL>([^<]+)</BaseURL>\s*<SegmentList.*?</SegmentList>")
+        .unwrap()
+        .replace_all(&listed, |c: &regex::Captures| {
+            let (at, size) = sidx_at(&files[&format!("/dash/{}", &c[1])]);
+            format!(
+                r#"<BaseURL>{}</BaseURL><SegmentBase indexRange="{at}-{}"><Initialization range="0-{}"/></SegmentBase>"#,
+                &c[1],
+                at + size - 1,
+                at - 1
+            )
+        })
+        .into_owned();
+    assert_eq!(whole.matches("<SegmentBase").count(), 3);
+    files.insert("/dash/whole.mpd".into(), whole.into_bytes());
+    // A server that ignores ranges gets the same files under /norange/.
+    for (path, body) in files.clone() {
+        files.insert(format!("/norange{path}"), body);
+    }
+    let addr = serve(files).await;
+    let client = reqwest::Client::new();
+
+    let (listed, _) = dash::load(&client, &format!("http://{addr}/dash/out.mpd"))
+        .await
+        .unwrap();
+    let (mut m, _) = dash::load(&client, &format!("http://{addr}/dash/whole.mpd"))
+        .await
+        .unwrap();
+    assert!(m.periods[0]
+        .tracks
+        .iter()
+        .all(|t| matches!(t.pieces, Pieces::File(_))));
+    assert_eq!(dash::read_indexes(&client, &mut m).await, 3);
+
+    // The pieces read from each index are the ones ffmpeg listed itself.
+    for (got, want) in m.periods[0].tracks.iter().zip(&listed.periods[0].tracks) {
+        let (Pieces::List { init, pieces }, Pieces::List { pieces: listed, .. }) =
+            (&got.pieces, &want.pieces)
+        else {
+            panic!("track {} should be in pieces", got.id);
+        };
+        let ranges = |p: &[dash::Piece]| p.iter().map(|x| x.range).collect::<Vec<_>>();
+        assert_eq!(ranges(pieces), ranges(listed), "track {}", got.id);
+        assert_eq!(init.as_ref().unwrap().range.unwrap().offset, 0);
+        let length: f64 = pieces.iter().map(|p| p.duration).sum();
+        assert!((length - 6.0).abs() < 0.2, "track {}: {length} s", got.id);
+    }
+    assert!(matches!(
+        dash::preview_plan(&m),
+        Some(PreviewPlan::Playlists(_))
+    ));
+
+    // Without range support the index is not read and the files stay whole.
+    let (mut m, _) = dash::load(&client, &format!("http://{addr}/norange/dash/whole.mpd"))
+        .await
+        .unwrap();
+    assert_eq!(dash::read_indexes(&client, &mut m).await, 0);
+    assert!(m.periods[0]
+        .tracks
+        .iter()
+        .all(|t| matches!(t.pieces, Pieces::File(_))));
 }

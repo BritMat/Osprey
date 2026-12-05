@@ -162,7 +162,8 @@ episode links if needed.
 3. **DASH (.mpd)** in osprey-core: SegmentTemplate, SegmentList, SegmentBase,
    separate video and audio joined with ffmpeg. VK and ok.ru use DASH.
    Also fix the Media panel count: it says "0 found" while a DASH item is
-   listed, because unsupported items are not counted.
+   listed, because unsupported items are not counted. Done in 0.3.0
+   (`osprey-core/src/dash/`), see Known gaps.
 4. **Previews that play like 1DM's.** Send each preview request with the
    referrer and origin of the frame that played it (Dailymotion refuses
    animekhor's page as referrer). Make hls.js retry and then skip broken
@@ -254,8 +255,22 @@ Out of scope: anything that removes DRM (Widevine and similar).
 - YouTube answered "Sign in to confirm you're not a bot" with WARP on, so
   yt-dlp with Deno has not been seen working on YouTube. yt-dlp gets no
   cookies from the tab yet.
-- DASH formats from yt-dlp are hidden until item 3. Subtitles are counted
-  on the card but cannot be saved yet.
+- Subtitles are counted on the card but cannot be saved yet.
+- DASH has not been tried on a real VK or ok.ru page in the app. It was
+  tested with streams made by ffmpeg (all three layouts, and SegmentBase
+  with a `sidx` index) and with 60 sample manifests from shaka-player,
+  dash.js and yt-dlp. The preview playlists played in Chrome with the
+  bundled hls.js, but not through the app's own preview server.
+- DASH that is not supported: live without a SegmentTimeline, several
+  periods whose tracks are whole files, and DASH-SEA (AES-128 per piece),
+  which is refused as "encrypted". A nested `sidx` index is not followed,
+  so that preview plays the video file alone, without sound.
+- A stream with one part that is all DRM is refused as a whole, on purpose,
+  so a download is never only the clear part (often the ads).
+- A yt-dlp DASH format whose id matches no track in its manifest falls back
+  to the best video at that height. For a sound row that means video too.
+- A yt-dlp DASH format whose manifest was written into the page (ok.ru's
+  `metadataEmbedded`) has no manifest address, so it is left out.
 - Preview of a video only row plays its audio only when both are HLS. A
   pair of plain files (YouTube style) previews with no sound. The download
   is joined either way.

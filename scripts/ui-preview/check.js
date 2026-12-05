@@ -127,6 +127,24 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.close();
   }
 
+  // ---- DASH rows and the count ----
+  {
+    const { page } = await open(browser, { width: 1280, height: 800 });
+    await page.click('#media-btn');
+    await page.evaluate(() => window.__osprey.showMedia());
+    await page.waitForTimeout(150);
+    const row = '#media-groups button[data-url="https://vd.okcdn.ru/manifest.mpd"][data-format="v4"][data-height="480"]';
+    await page.locator(row).click();
+    await page.waitForTimeout(100);
+    const sent = await page.evaluate(() => window.__osprey.calls.filter((x) => x.cmd === 'media_download').map((x) => x.args));
+    check('a DASH quality row sends its track', sent.length === 1 && sent[0].format === 'v4' && sent[0].height === 480, { sent });
+    const intro = await page.textContent('#media-intro');
+    const listed = await page.evaluate(() => document.querySelectorAll('#media-groups .card:not(.checking)').length);
+    const said = Number((intro.match(/^(\d+) found/) || [])[1]);
+    check('the count matches the cards, Unidentified included', said === listed && /1 under Unidentified/.test(intro), { intro, listed });
+    await page.close();
+  }
+
   // ---- idle means idle ----
   {
     const { page } = await open(browser, { width: 1280, height: 800 });

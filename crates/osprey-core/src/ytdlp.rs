@@ -137,6 +137,9 @@ struct RawInfo {
 struct RawFormat {
     format_id: Option<String>,
     url: Option<String>,
+    /// DASH: the manifest. `url` is the manifest too when yt-dlp fetched it,
+    /// but a piece address when the manifest was written into the page.
+    manifest_url: Option<String>,
     protocol: Option<String>,
     ext: Option<String>,
     width: Option<f64>,
@@ -227,11 +230,17 @@ fn codec_name(codec: &str) -> Option<String> {
 /// converting, then the higher bitrate. yt-dlp lists formats from worst to
 /// best, so the later one wins when nothing else tells them apart, which
 /// is the case on Dailymotion.
+///
+/// A DASH video takes its sound from its own manifest, so it pairs only
+/// with DASH audio from the same manifest, and that pairing is there for
+/// the size on the card. Other videos never pair with DASH audio.
 fn best_audio<'a>(formats: &'a [Format], video: &Format) -> Option<&'a Format> {
+    let dash = video.kind == MediaKind::Dash;
     formats
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.audio_only && f.kind != MediaKind::Dash)
+        .filter(|(_, f)| f.audio_only && (f.kind == MediaKind::Dash) == dash)
+        .filter(|(_, f)| !dash || f.url == video.url)
         .max_by_key(|(place, f)| {
             let language = match (&video.language, &f.language) {
                 (Some(a), Some(b)) => a == b,
@@ -279,9 +288,22 @@ fn pair_audio(formats: &mut [Format]) {
     }
 }
 
+/// True for an address whose path ends in `.mpd`.
+fn looks_like_manifest(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".mpd"))
+}
+
 fn format_from(raw: RawFormat, duration: Option<f64>) -> Option<Format> {
     let kind = kind_of(raw.protocol.as_deref()?)?;
-    let url = raw.url?;
+    // BM Osprey fetches DASH from its manifest, so a DASH format without
+    // an address for one cannot be saved here and is left out.
+    let url = if kind == MediaKind::Dash {
+        raw.manifest_url
+            .filter(|u| !u.is_empty())
+            .or(raw.url.filter(|u| looks_like_manifest(u)))?
+    } else {
+        raw.url?
+    };
     let (video, audio) = (raw.vcodec.as_deref(), raw.acodec.as_deref());
     // Picture strips for the seek bar have neither track.
     if video == Some("none") && audio == Some("none") {
@@ -593,7 +615,52 @@ mod tests {
                "vcodec":"none","acodec":"opus"}
             ]}"#,
         );
-        assert_eq!(e.formats[0].pairs_with, None, "DASH cannot be fetched yet");
+        assert_eq!(
+            e.formats[0].pairs_with, None,
+            "a file never pairs with DASH sound"
+        );
+    }
+
+    #[test]
+    fn dash_video_pairs_only_with_sound_from_its_own_manifest() {
+        let e = found(
+            r#"{"extractor":"x","formats":[
+              {"format_id":"dash-a","url":"https://v.test/a.mpd","protocol":"http_dash_segments",
+               "vcodec":"none","acodec":"mp4a.40.2","tbr":128},
+              {"format_id":"dash-other","url":"https://v.test/b.mpd","protocol":"http_dash_segments",
+               "vcodec":"none","acodec":"mp4a.40.2","tbr":320},
+              {"format_id":"m4a","url":"https://v.test/s.m4a","protocol":"https",
+               "vcodec":"none","acodec":"mp4a.40.2","tbr":96},
+              {"format_id":"dash-v","url":"https://v.test/a.mpd","protocol":"http_dash_segments",
+               "vcodec":"avc1","acodec":"none","height":720},
+              {"format_id":"file-v","url":"https://v.test/v.mp4","protocol":"https",
+               "vcodec":"avc1","acodec":"none","height":720}
+            ]}"#,
+        );
+        let id = |name: &str| e.formats.iter().find(|f| f.id == name).unwrap();
+        assert_eq!(id("dash-v").pairs_with.as_deref(), Some("dash-a"));
+        assert_eq!(id("file-v").pairs_with.as_deref(), Some("m4a"));
+    }
+
+    /// yt-dlp's own shape: `url` is the manifest when it fetched one, and
+    /// a piece address when the manifest came written into the page (ok.ru
+    /// does that). Only the first can be fetched from a manifest.
+    #[test]
+    fn dash_formats_use_their_manifest_address() {
+        let e = found(
+            r#"{"extractor":"x","formats":[
+              {"format_id":"dash-1","url":"https://v.test/api/play?id=9",
+               "manifest_url":"https://v.test/api/play?id=9","protocol":"http_dash_segments",
+               "fragment_base_url":"https://v.test/seg/","vcodec":"avc1","acodec":"none","height":480},
+              {"format_id":"dash-2","url":"https://v.test/seg/v720.mp4","protocol":"http_dash_segments",
+               "fragment_base_url":"https://v.test/seg/v720.mp4","vcodec":"avc1","acodec":"none","height":720}
+            ]}"#,
+        );
+        let ids: Vec<&str> = e.formats.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["dash-1"], "the one with no manifest is left out");
+        assert_eq!(e.formats[0].url, "https://v.test/api/play?id=9");
+        assert!(looks_like_manifest("https://cdn.test/a/Manifest.MPD?sig=1"));
+        assert!(!looks_like_manifest("https://cdn.test/a/v.mp4"));
     }
 
     #[test]
