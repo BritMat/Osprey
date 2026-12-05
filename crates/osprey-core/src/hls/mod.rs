@@ -41,6 +41,9 @@ pub struct HlsOptions {
     pub max_missing: f64,
     /// Shared speed limit, when one is set.
     pub limit: Option<std::sync::Arc<crate::limit::SpeedLimit>>,
+    /// DASH only: the id of one track to fetch, when a quality row or a
+    /// yt-dlp format named it. A sound track here means sound only.
+    pub track: Option<String>,
 }
 
 impl Default for HlsOptions {
@@ -52,6 +55,7 @@ impl Default for HlsOptions {
             natural: false,
             max_missing: 0.02,
             limit: None,
+            track: None,
         }
     }
 }
@@ -143,6 +147,7 @@ pub async fn download(
         opts,
         &keys,
         progress.clone(),
+        None,
     )
     .await?;
     let audio = match audio_pl {
@@ -155,6 +160,7 @@ pub async fn download(
                 opts,
                 &keys,
                 progress.clone(),
+                None,
             )
             .await?,
         ),
@@ -274,6 +280,32 @@ async fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Downloads the pieces of a playlist made elsewhere (DASH) and joins
+/// them. `ext` is the type of the joined file.
+pub(crate) async fn download_pieces(
+    clients: &Clients,
+    pl: &MediaPlaylist,
+    work_dir: &Path,
+    name: &str,
+    opts: &HlsOptions,
+    progress: ProgressFn,
+    ext: &str,
+) -> Result<PathBuf> {
+    let keys = KeyCache::default();
+    download_media(
+        clients,
+        pl,
+        work_dir,
+        name,
+        opts,
+        &keys,
+        progress,
+        Some(ext),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn download_media(
     clients: &Clients,
     pl: &MediaPlaylist,
@@ -282,6 +314,7 @@ async fn download_media(
     opts: &HlsOptions,
     keys: &KeyCache,
     progress: ProgressFn,
+    ext: Option<&str>,
 ) -> Result<PathBuf> {
     let client = clients.first();
     let seg_dir = work_dir.join(format!("{name}_segments"));
@@ -397,7 +430,7 @@ async fn download_media(
 
     // Join everything in playlist order, inserting init sections where
     // they start or change.
-    let ext = if maps.is_empty() { "ts" } else { "mp4" };
+    let ext = ext.unwrap_or(if maps.is_empty() { "ts" } else { "mp4" });
     let out_path = work_dir.join(format!("{name}.{ext}"));
     let mut out = fs::File::create(&out_path).await?;
     let mut current_map: Option<&parser::InitMap> = None;

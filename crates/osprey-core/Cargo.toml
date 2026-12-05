@@ -28,6 +28,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 base64 = "0.23.1"
 percent-encoding = "2"
 hickory-resolver = { version = "0.26.3", features = ["https-ring", "tokio", "webpki-roots"] }
+roxmltree = "0.21.2"
 
 [dev-dependencies]
 tempfile = "3"

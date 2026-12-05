@@ -45,7 +45,13 @@
         player_w: 1920, player_h: 1080, player_dur: 934, captured: null, extracted: null,
       },
       { url: 'https://pre.example/ad-roll.mp4', kind: 'Direct', page: tabs[0].url, name: 'clip.mp4', host: 'pre.example', state: 'checking', source: 'sniffer', info: null, player_w: null, player_h: null, player_dur: 15, captured: null, extracted: null },
-      { url: 'https://vd.okcdn.ru/manifest.mpd', kind: 'Dash', page: tabs[0].url, name: 'manifest.mpd', host: 'vd.okcdn.ru', state: 'blocked', source: 'native', info: { blocked: 'DASH streams are not supported yet.', qualities: [] }, player_w: null, player_h: null, player_dur: 1098, captured: null, extracted: null },
+      {
+        url: 'https://vd.okcdn.ru/manifest.mpd', kind: 'Dash', page: tabs[0].url, name: 'manifest.mpd', host: 'vd.okcdn.ru', state: 'ready', source: 'native',
+        info: { width: 1280, height: 720, duration: 1098, live: false, audio_only: false, size: null, separate_audio: true, blocked: null,
+          qualities: [{ id: 'v5', width: 1280, height: 720, bandwidth: 2400000, est_size: 331 * 1048576 }, { id: 'v4', width: 852, height: 480, bandwidth: 1100000, est_size: 160 * 1048576 }, { id: 'v2', width: 426, height: 240, bandwidth: 400000, est_size: 62 * 1048576 }] },
+        player_w: 1280, player_h: 720, player_dur: 1098, captured: null, extracted: null,
+      },
+      { url: 'https://drm.example/stream.mpd', kind: 'Dash', page: tabs[0].url, name: 'stream.mpd', host: 'drm.example', state: 'blocked', source: 'native', info: { blocked: 'DRM protected (Widevine), cannot be saved', qualities: [] }, player_w: null, player_h: null, player_dur: 1440, captured: null, extracted: null },
     ],
   };
 

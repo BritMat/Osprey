@@ -99,6 +99,10 @@ pub struct DownloadRequest {
     pub tag: Option<String>,
     /// The file name a user script asked for.
     pub file_name: Option<String>,
+    /// DASH: the track to fetch, when a quality row or format named one.
+    pub track: Option<String>,
+    /// The file type to save as, when the format decides it (sound only).
+    pub ext: Option<String>,
 }
 
 /// Everything needed to start a download again (resume, retry).
@@ -728,7 +732,11 @@ fn fetch_options(
                     .as_deref()
                     .map(|t| format!(" {t}"))
                     .unwrap_or_default();
-                let ext = req.audio.as_ref().map_or("mp4", |a| a.ext.as_str());
+                let ext = req
+                    .ext
+                    .as_deref()
+                    .or(req.audio.as_ref().map(|a| a.ext.as_str()))
+                    .unwrap_or("mp4");
                 let name = format!("{t}{quality}{tag}.{ext}");
                 out_dir.join(osprey_core::sanitize_filename(&name))
             }
@@ -743,6 +751,7 @@ fn fetch_options(
             concurrency: connections,
             natural,
             max_height: req.max_height,
+            track: req.track.clone(),
             ..Default::default()
         },
     }
@@ -896,6 +905,8 @@ mod tests {
             audio: None,
             tag: None,
             file_name: None,
+            track: None,
+            ext: None,
         }
     }
 
@@ -1036,6 +1047,27 @@ mod tests {
             "Episode 7_ The Gateway 1080p AV1.mkv"
         );
         assert!(opts.audio.is_some());
+    }
+
+    #[test]
+    fn a_dash_track_reaches_the_engine_and_sound_keeps_its_type() {
+        let mut r = req(
+            "https://cdn.test/manifest.mpd",
+            "https://site.test/w",
+            MediaKind::Dash,
+        );
+        r.track = Some("dash-a".into());
+        r.ext = Some("webm".into());
+        let how = How {
+            style: DownloadStyle::Fast,
+            circuits: 0,
+        };
+        let opts = fetch_options(&r, "", "socks5h://127.0.0.1:1".into(), "out".into(), how);
+        assert_eq!(opts.hls.track.as_deref(), Some("dash-a"));
+        assert_eq!(
+            opts.output.unwrap().file_name().unwrap().to_string_lossy(),
+            "Episode 7_ The Gateway.webm"
+        );
     }
 
     #[test]
