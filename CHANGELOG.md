@@ -1,5 +1,21 @@
 # Changes
 
+## Unreleased (v0.4, in progress)
+
+- yt-dlp and Deno are only downloaded after you say yes. The Media panel
+  asks once and then shows the download's progress, and Settings, About
+  has a switch. If you already have them, nothing changes.
+- Settings, About lists every outside address BM Osprey contacts by
+  itself, with when and why. `docs/privacy.md` explains what is sent,
+  what is kept and what cannot be hidden, and a test keeps the list true.
+- A paused or cut off HLS or DASH download keeps its half-fetched pieces
+  and only fetches the rest.
+- Four known vulnerabilities in crates BM Osprey uses are fixed (`url`,
+  `serde_json`, `cookie`), and CI now fails on any new one.
+- Every web address on the command line opens in its own tab.
+- For developers: `scripts/measure.py` and `docs/performance.md`, and
+  `dev page "URL" 30 0` also previews and saves the stream it finds.
+
 ## v0.3.0
 
 DASH streams (.mpd) can now be saved and previewed.
