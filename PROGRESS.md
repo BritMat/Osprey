@@ -47,8 +47,15 @@ Done:
   halfway the way a pause does and checks only the rest is asked for.
   All engine tests pass on the new path.
 
-Next on this branch, in order: a crate security audit in CI, the
-measuring script and `docs/performance.md`.
+- Crate audit: `cargo audit` found 4 known vulnerabilities, all fixed by
+  updating `url` (2.5.9), `serde_json` (1.0.157) and `cookie` (0.18.3).
+  `pin-project-lite` was yanked and is updated, and `indicatif` 0.18 in
+  the CLI drops the unmaintained `number_prefix` (progress bars checked
+  with a real CLI download). Three warnings stay, from Tauri's own crates,
+  explained in the new `docs/security.md`. CI has a new "crate security
+  audit" job that fails on a vulnerability.
+
+Next on this branch: the measuring script and `docs/performance.md`.
 
 ## New roadmap, branch `roadmap-2027` (7 Dec 2026)
 

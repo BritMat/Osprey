@@ -108,8 +108,8 @@ Fix:
       progress
 - [x] Keep half-fetched stream pieces on pause, so they are not fetched
       again
-- [ ] `cargo deny` or `cargo audit` in CI, so a crate with a known security
-      problem fails the build
+- [x] `cargo deny` or `cargo audit` in CI, so a crate with a known security
+      problem fails the build (`cargo audit`, see `docs/security.md`)
 
 Done when the measurements are written down for 0.4 and every item above
 was tried for real or listed as not tried.
