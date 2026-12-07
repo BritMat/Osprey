@@ -51,7 +51,7 @@ struct PrivacyArgs {
     /// Send everything through a proxy, like socks5://127.0.0.1:1080.
     #[arg(long, global = true, value_name = "URL")]
     proxy: Option<String>,
-    /// Encrypted DNS: cloudflare (1.1.1.1), quad9, google, or system.
+    /// Encrypted DNS: cloudflare (1.1.1.1), quad9, google, the https address of your own DNS-over-HTTPS server, or system.
     #[arg(long, global = true, value_name = "NAME")]
     dns: Option<String>,
     /// Ignore the saved privacy settings for this run.
@@ -398,7 +398,7 @@ enum PrivacyCommand {
     },
     /// Turn every privacy setting off.
     Off,
-    /// Always use encrypted DNS: cloudflare (1.1.1.1), quad9, google, or system to stop.
+    /// Always use encrypted DNS: cloudflare (1.1.1.1), quad9, google, the https address of your own server, or system to stop.
     Dns { name: String },
     /// Always use a proxy, or "off" to stop.
     Proxy { url: String },
@@ -1191,8 +1191,7 @@ async fn cmd_privacy(action: PrivacyCommand) -> Result<()> {
         PrivacyCommand::Off => *p = Default::default(),
         PrivacyCommand::Dns { name } => {
             let mode: osprey_core::DnsMode = name.parse()?;
-            p.dns =
-                (mode != osprey_core::DnsMode::System).then_some(name.trim().to_ascii_lowercase());
+            p.dns = (mode != osprey_core::DnsMode::System).then(|| mode.key());
         }
         PrivacyCommand::Proxy { url } => {
             if url.eq_ignore_ascii_case("off") {

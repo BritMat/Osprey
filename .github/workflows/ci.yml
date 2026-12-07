@@ -58,3 +58,18 @@ jobs:
         with:
           name: ui-screenshots
           path: ui-check
+
+  audit:
+    name: crate security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails when a crate in Cargo.lock has a known vulnerability in the
+      # RustSec database. Warnings (unmaintained or unsound crates) are
+      # printed but do not fail. docs/security.md says which ones are known
+      # and why they stay.
+      - name: Known vulnerabilities in the crates BM Osprey uses
+        run: cargo audit

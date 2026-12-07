@@ -6,8 +6,11 @@ use tauri::{AppHandle, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2HttpResponseHeaders, ICoreWebView2WebResourceRequest,
     ICoreWebView2WebResourceResponseReceivedEventArgs, ICoreWebView2_2,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
-use webview2_com::{take_pwstr, WebResourceResponseReceivedEventHandler};
+use webview2_com::{
+    take_pwstr, WebResourceRequestedEventHandler, WebResourceResponseReceivedEventHandler,
+};
 use windows_core::{Interface, BOOL, HSTRING, PWSTR};
 
 use crate::capture::{self, Seen};
@@ -40,6 +43,39 @@ pub fn attach(app: &AppHandle, wv: &Webview, tab: u32) {
     });
     if let Err(e) = done {
         eprintln!("request capture is off for tab {tab}: {e}");
+    }
+}
+
+/// Adds the Global Privacy Control header, Sec-GPC: 1, to every page and
+/// frame this tab loads. Only page loads are stopped for it, since every
+/// request that passes the filter waits for the window thread.
+pub fn send_gpc(wv: &Webview, tab: u32) {
+    let done = wv.with_webview(move |platform| {
+        // SAFETY: as in `attach`.
+        let result = unsafe {
+            platform.controller().CoreWebView2().and_then(|core| {
+                core.AddWebResourceRequestedFilter(
+                    &HSTRING::from("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                )?;
+                let handler = WebResourceRequestedEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        let _ = args.Request().and_then(|r| r.Headers()).and_then(|h| {
+                            h.SetHeader(&HSTRING::from("Sec-GPC"), &HSTRING::from("1"))
+                        });
+                    }
+                    Ok(())
+                }));
+                let mut token = 0i64;
+                core.add_WebResourceRequested(&handler, &mut token)
+            })
+        };
+        if let Err(e) = result {
+            eprintln!("the privacy signal header is off for tab {tab}: {e}");
+        }
+    });
+    if let Err(e) = done {
+        eprintln!("the privacy signal header is off for tab {tab}: {e}");
     }
 }
 

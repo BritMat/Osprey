@@ -17,6 +17,7 @@ pub mod gateway;
 pub mod hls;
 pub mod inspect;
 pub mod limit;
+pub mod outside;
 pub mod privacy;
 pub mod probe;
 pub mod progress;

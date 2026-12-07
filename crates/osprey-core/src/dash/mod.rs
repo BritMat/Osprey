@@ -485,7 +485,7 @@ pub fn preview_plan(m: &Manifest) -> Option<PreviewPlan> {
     }
     for (i, v) in videos.iter().enumerate() {
         let sound = audio.filter(|_| !v.muxed);
-        let bandwidth = v.bandwidth + sound.map_or(0, |a| a.bandwidth);
+        let bandwidth = v.bandwidth.saturating_add(sound.map_or(0, |a| a.bandwidth));
         let _ = write!(master, "#EXT-X-STREAM-INF:BANDWIDTH={}", bandwidth.max(1));
         if let (Some(w), Some(h)) = (v.width, v.height) {
             let _ = write!(master, ",RESOLUTION={w}x{h}");

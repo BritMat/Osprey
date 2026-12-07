@@ -37,8 +37,10 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
   closed), `filter.rs` (uBlock/EasyList via the adblock crate),
   `bypass.rs` (link shorteners), `textmode.rs`, `ffmpeg.rs`, `ytdlp.rs`
   (asks yt-dlp what a page has, try it with `osprey formats URL`), `tools.rs`
-  (downloads yt-dlp and Deno into `<BM Osprey home>/tools` on first run and
-  updates them, try it with `osprey tools`), `userscript.rs` (reads a
+  (downloads yt-dlp and Deno into `<BM Osprey home>/tools` and updates
+  them, try it with `osprey tools`. The app only does so after the person
+  says yes in the Media panel or Settings, About), `outside.rs` (every
+  outside address the app contacts by itself, kept honest by a test), `userscript.rs` (reads a
   `.user.js` header, match rules, the store of scripts, `@require` files
   and saved values).
 - `crates/osprey-cli` the `osprey` command line.
@@ -68,6 +70,11 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
     `ui/vendor/hls.min.js` for stream previews
 - `dev.bat` the Windows dev tool, `RUN-CHECKS.bat` makes a results zip.
 - `scripts/dev_server.py` local test server with Range support.
+- `scripts/measure.py` measures downloads (next to curl, aria2, ffmpeg) and
+  the app (start time, memory with 1, 5 and 10 tabs, idle CPU) for
+  `docs/performance.md`. `OSPREY_TIMING=1` makes the app print when its
+  window is ready. Every web address on the app's command line opens in
+  its own tab.
 - `scripts/ui-preview/` runs the real interface in a browser with a fake app
   (`mock.js`) and checks it (`check.js`): screenshots, lost clicks, idle
   animations, keyboard, names, contrast. Needs Node and Playwright. Run it
@@ -123,7 +130,9 @@ for its host in `network`). A new site may need its button added to
 
 `--probe-format 1080` also previews and downloads that height from a
 yt-dlp card, the same way the panel's buttons do, and saves next to the
-report. Result is in `format_test`.
+report. With no yt-dlp card at that height it uses the first HLS or DASH
+stream the app found itself with that height (0 means its best quality).
+Result is in `format_test`. With dev.bat: `dev page "URL" 30 0`.
 
 If a build fails with "invalid metadata files" or "can't find crate", look
 for "memory allocation failed" in the output. The page file is a fixed
@@ -140,6 +149,18 @@ and `OSPREY_HOME` set to an empty folder gives a probe its own profile.
 Script options: `--probe-script-dir`, `--probe-answers`, `--probe-panel`,
 `--probe-link`, `--probe-extra-match`. They are described in `src/probe.rs`.
 The report then has `scripts`, `script_installs` and `panel_test`.
+
+On Linux, including a cloud session with no screen, the same probe runs
+under a virtual screen:
+
+```
+xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+  ./target/debug/bm-osprey --probe-page http://127.0.0.1:8901/page.html \
+  --probe-wait 15 --probe-out /tmp/report.json
+```
+
+with `OSPREY_HOME` set to an empty folder and `scripts/dev_server.py`
+serving a test page. A cloud session can only reach local pages.
 
 Sites Bristo uses for testing: animekhor.one and anime4i.com episode pages
 (VK, ok.ru and Dailymotion players inside frames). Ask him for current
@@ -190,6 +211,14 @@ episode links if needed.
 10. **Developer mode** switch: no size or type filters, show the drop
     reason on every item, download anything, no "already downloaded" lock.
 
+Where it stands on 7 Dec 2026: items 1, 2, 3, 5 and 6 are done. Item 4 is
+done except previewing a download that is still running. Item 7 has its
+groups, but Images and Subtitles stay empty because nothing collects them
+yet. Items 8, 9, 10 and the rest of 4 and 7 are in ROADMAP.md, v0.7. From
+v0.4 on, ROADMAP.md sets the order: v0.4 prove and measure, v0.5 downloads
+like 1DM+, v0.6 private by default, v0.7 grabber like 1DM+, v0.8 light and
+fast, v0.9 browser comforts, v1.0 ready for everyone.
+
 Out of scope: anything that removes DRM (Widevine and similar).
 
 ## Known gaps
@@ -225,8 +254,16 @@ Out of scope: anything that removes DRM (Widevine and similar).
   worker. `WebResourceRequested` does see them, but as source kind
   "document" with no response, so finding them needs a `*` filter that
   stops every request on the window thread. Not done.
-- The Linux capture hook has never run. It needs testing, in particular
-  whether WebKitGTK gives Referer and Cookie in the request headers.
+- The Linux capture hook first ran on 7 Dec 2026, in a cloud session under
+  Xvfb with WebKitGTK 2.52 and a local test page. HLS and DASH were
+  captured with their real status and type, and listed. WebKitGTK gives
+  Referer and User-Agent in the request headers but not Cookie, even though
+  the browser sends it. The app's checks still sent the page's cookie,
+  taken from the tab's cookie store (`tab_cookies`). Not tried on a real
+  site or a real Linux desktop.
+- WebKitGTK once reported a response with status 0 before the real one,
+  for a video file. It was judged on that first view and checked with the
+  server anyway.
 - Dailymotion's first `dmxleo` request answers 204 for anyone, curl too.
   It is not the stream and it does not stop the player. The player waits
   for a click, then loads the real playlists.
@@ -259,8 +296,9 @@ Out of scope: anything that removes DRM (Widevine and similar).
 - DASH has not been tried on a real VK or ok.ru page in the app. It was
   tested with streams made by ffmpeg (all three layouts, and SegmentBase
   with a `sidx` index) and with 60 sample manifests from shaka-player,
-  dash.js and yt-dlp. The preview playlists played in Chrome with the
-  bundled hls.js, but not through the app's own preview server.
+  dash.js and yt-dlp. On Linux under Xvfb, the real app found a local DASH
+  stream, previewed it in the panel through its own preview server (to
+  the end, with sound) and saved it (`--probe-format 0`).
 - DASH that is not supported: live without a SegmentTimeline, several
   periods whose tracks are whole files, and DASH-SEA (AES-128 per piece),
   which is refused as "encrypted". A nested `sidx` index is not followed,
@@ -274,13 +312,29 @@ Out of scope: anything that removes DRM (Widevine and similar).
 - Preview of a video only row plays its audio only when both are HLS. A
   pair of plain files (YouTube style) previews with no sound. The download
   is joined either way.
-- First run downloads about 65 MB (about 120 MB on disk) with nothing
-  shown in the interface. Until it finishes, the panel uses own capture.
+- The tools download (about 65 MB, about 120 MB on disk) waits for a yes
+  in the Media panel or Settings, About, and shows its progress. People
+  who already had the tools are counted as yes. Under Xvfb a fresh start
+  ran 15 s and downloaded nothing. The yes path was not run against
+  GitHub here, only with a local test server in `tools.rs` tests and the
+  interface checks.
 - The tool downloads check the published SHA-256. That catches a damaged
   download, not a hacked release, since the sum comes from the same place.
-- Pausing a stream keeps finished pieces only, partly fetched pieces are
-  downloaded again.
+- A half-fetched stream piece is kept in `NNNNNN.part` and carries on
+  after a pause or a dropped connection, when the server sends exactly the
+  rest (`fetch_to_file` in `hls/mod.rs`). Up to 64 KB per piece can still
+  be lost on a pause, the part still in the write buffer. Tested with local
+  servers only.
 - With a speed limit, the speed reading can still swing when the server
   delivers very large chunks (seen on a local test server). The average
   holds the limit.
 - Pop-up logins (OAuth windows) open as tabs and may not finish signing in.
+- Global Privacy Control: `navigator.globalPrivacyControl` is set on every
+  system (seen under Xvfb in a page and a frame). The `Sec-GPC: 1` header is
+  added on Windows only (`capture_win::send_gpc`, page and frame loads),
+  compiled by CI but never run. Linux and macOS send no header.
+- The search engine choice was checked in a browser with the interface
+  checks and the new tab page, not in the real app's new tab yet.
+- A DNS-over-HTTPS server of your own (`DnsMode::Own`) has never answered a
+  lookup: the cloud session cannot reach DNS servers. Try
+  `osprey privacy check --dns https://dns.quad9.net/dns-query` on Windows.

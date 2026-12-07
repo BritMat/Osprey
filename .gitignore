@@ -18,3 +18,6 @@ crates/osprey-app/gen/schemas/
 
 # Third party user scripts for local testing, not ours to publish.
 samples/userscripts/
+
+# Interface check screenshots and report
+scripts/ui-preview/ui-check/

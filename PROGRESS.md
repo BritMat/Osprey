@@ -1,6 +1,154 @@
 # Progress
 
-Last updated: 5 Dec 2026, by Claude in a cloud session (no Windows build).
+Last updated: 7 Dec 2026 (late evening), by Claude in a cloud session (no Windows build).
+
+## v0.4 Solid ground, branch `v0.4-solid` (from 7 Dec 2026)
+
+Bristo said to carry on with the build and to drop the BM Aegis
+integration for now (the roadmap already has it out). This branch starts
+from `roadmap-2027` (PR #3), so it holds the roadmap too.
+
+Done:
+
+- The Linux capture hook ran for the first time, in this cloud session
+  under Xvfb (WebKitGTK 2.52) against a local page with an MP4, an HLS
+  stream and a DASH stream. HLS and DASH were captured with their real
+  status and type and listed. WebKitGTK shows Referer and User-Agent but
+  not Cookie, and the app's checks still sent the page's cookie from the
+  tab's cookie store. CLAUDE.md has the details and the command.
+- `--probe-format` falls back to a stream the app found itself when no
+  yt-dlp card has that height (`test_stream` in `src/probe.rs`), and
+  `dev page "URL" 30 0` passes it. Under Xvfb the real app previewed the
+  local DASH stream to the end through its own preview server and saved
+  it. The dev.bat change was not run (no Windows here).
+- Privacy list: `osprey-core/src/outside.rs` lists every outside address
+  the app contacts by itself, with when and why. `tests/outside.rs` reads
+  the shipped code and fails on any address not on the list (checked by
+  planting one, before and after a test module), and checks that
+  `docs/privacy.md` names them all. `docs/privacy.md` is new. Settings,
+  About shows the list (interface checks 18 of 18, with a screenshot).
+
+- yt-dlp and Deno are only downloaded after a yes. `ToolsChoice` (ask,
+  yes, no) in `settings.rs`, anyone who already has the tools counts as
+  yes. `media::keep_tools` waits on a `Notify` instead of downloading,
+  `media::fetch_tools` reports progress (`tools::refresh_with`), and the
+  Media panel shows a notice that asks and then shows the progress.
+  Settings, About has a switch. Interface checks 21 of 21. Under Xvfb a
+  fresh start ran 15 s and made no tools folder. The yes path against
+  GitHub was not run here.
+- The `DownloadStyle` comments said two and six connections, the code and
+  its tests use four and eight. Comments fixed.
+
+- Half-fetched stream pieces are kept. `fetch_to_file` in `hls/mod.rs`
+  writes each piece to `NNNNNN.part` as it arrives, and on a resume or a
+  retry asks for the rest. It appends only when the server answers 206
+  with the asked start, and starts the piece over once otherwise. Pieces
+  are no longer held whole in memory. Four new tests, one stops a piece
+  halfway the way a pause does and checks only the rest is asked for.
+  All engine tests pass on the new path.
+
+- Crate audit: `cargo audit` found 4 known vulnerabilities, all fixed by
+  updating `url` (2.5.9), `serde_json` (1.0.157) and `cookie` (0.18.3).
+  `pin-project-lite` was yanked and is updated, and `indicatif` 0.18 in
+  the CLI drops the unmaintained `number_prefix` (progress bars checked
+  with a real CLI download). Three warnings stay, from Tauri's own crates,
+  explained in the new `docs/security.md`. CI has a new "crate security
+  audit" job that fails on a vulnerability.
+
+- Measuring: `scripts/measure.py` and `docs/performance.md` with a first
+  baseline from this Linux cloud machine (release builds). `osprey get`
+  matches aria2 on a held server and beats ffmpeg 3 to 6 times on streams,
+  but takes about twice ffmpeg's CPU joining streams at full speed. Each
+  live tab adds about 60 MB, tabs from last time cost nothing while asleep.
+  The new tab page used 3.5 % CPU idle (likely the cursor, not checked).
+  Both findings are in ROADMAP v0.8. For it the app got `OSPREY_TIMING`
+  (prints when the window is ready, `ui_ready` in `main.rs`) and now opens
+  every address on its command line in its own tab.
+
+- Ladybird ideas (Bristo asked to use features from ladybird.org where
+  possible). First one done: `tests/mangled.rs` feeds thousands of damaged
+  copies of good input to the HLS parser, the DASH reader (with choose and
+  preview_plan) and the sidx reader, and fails on a panic or on more than
+  2 s for one input. It found four overflows (HLS byte ranges, DASH
+  timeline times and piece numbers, preview bandwidth) and a pad width
+  that built gigabyte strings. All fixed, with a test that fails on the old
+  code. A long local run (20,000 rounds on 67 inputs, 60 of them real
+  manifests) passed.
+- Global Privacy Control, as Ladybird does it in place of Do Not Track.
+  On by default (`gpc` in `settings.rs`), always on in private tabs, with
+  a switch in the network panel's Privacy list. `scripts/gpc.js` sets
+  `navigator.globalPrivacyControl` in every frame. On Windows
+  `capture_win::send_gpc` adds `Sec-GPC: 1` to page and frame loads. A
+  change reaches open tabs on reload (`scripts.changed()`). Under Xvfb the
+  real app reported the signal from the page and from a frame, and not
+  with it off. The Linux engine sent no header, as expected. The Windows
+  header code was not compiled or run here, CI compiles it.
+- Search engine choice, as Ladybird has. `src/search.rs` holds
+  DuckDuckGo (default), Startpage, Brave Search, Mojeek and the person's
+  own address with `%s`, checked before it is kept. The address bar, the
+  new tab page (engine after the #) and the private new tab page (a plain
+  form built for the engine) all follow it. The three new hosts are in
+  `outside.rs` and `docs/privacy.md`. Unit tests, interface checks 23 of
+  23, and the new tab page checked in a browser with each engine. Not run
+  in the real app's new tab yet.
+
+- A DNS-over-HTTPS server of your own, as Ladybird lets you set DNS.
+  `DnsMode::Own(address)` in `osprey-core/src/privacy.rs` (no longer
+  `Copy`), read from any `https://` address, with the RFC 8484 `{?dns}`
+  form taken too. Given by name, the server is looked up once through
+  Cloudflare's encrypted DNS, never the system resolver. The network
+  panel has "My own server" under Secure DNS, and the CLI takes the
+  address after `--dns`. Unit tests for reading addresses, interface
+  checks 24 of 24. This cloud machine cannot reach any DNS server
+  directly, so no lookup through a real server was made here (the built
+  in ones fail the same way here). To try it on Windows:
+  `osprey privacy check --dns https://dns.quad9.net/dns-query`.
+
+- Found through a CI failure: a paused multi connection download carried
+  on in the background. The app pauses by dropping the download, but its
+  connections and its once-a-second state saver were spawned tasks, which
+  do not end with it. The saver also raced the last save at the end and
+  could take its file away ("No such file or directory" in CI).
+  `direct::segmented` now stops the saver with a message and waits for
+  it, and a `TaskGuard` ends every task of a dropped download. New test
+  `a_paused_download_stops_in_the_background` fails on the old code.
+
+- Ladybird write-up: ROADMAP.md has an "Ideas from Ladybird" table (what
+  Ladybird does, where BM Osprey stands, which release), and plans in
+  v0.6 (parsing in a separate helper process), v0.8 (a task manager page
+  like `about:processes`), v0.9 (autoplay per site, a history page) and
+  Later (Ladybird's engine). The README has a Principles section. The
+  1DM+ table now says up to 6 downloads at once from Settings (10 in the
+  settings file), which is what the app offers.
+
+Next: Bristo runs `python scripts\measure.py --append docs\performance.md`
+on Windows (with `pip install psutil`), and `dev page "URL" 30 0` on a VK
+or ok.ru episode. Still open in v0.4: CPU with a download running and the
+panel open, and the app window items PROGRESS lists as never tried.
+
+## New roadmap, branch `roadmap-2027` (7 Dec 2026)
+
+v0.3.0 is released (four builds, release run green). Bristo asked for a
+roadmap focused on improvement, privacy, optimisation and being like 1DM+
+on Android.
+
+Done: `ROADMAP.md` rewritten. It has a table of 1DM+'s features (from its
+Play Store description and FAQ) next to what BM Osprey has, then releases
+v0.4 (prove and measure), v0.5 (downloads like 1DM+), v0.6 (private by
+default), v0.7 (grabber like 1DM+), v0.8 (light and fast), v0.9 (browser
+comforts), v1.0 (installers, signed builds, updates, languages). The old
+"v0.4 BM Aegis integration" release is gone, since Osprey stays its own
+app. CLAUDE.md says where the build plan stands and that ROADMAP.md sets
+the order from v0.4 on. No code changed.
+
+Checked while writing: the WebView2 settings it names
+(`MemoryUsageTargetLevel`, `PreferredTrackingPreventionLevel`) are in
+Microsoft's reference and not used by the app yet. yt-dlp signs its
+checksum files with GPG (its `build.yml`, `public.key` in its repo).
+Whether Deno signs its releases was not checked.
+
+Next: v0.4, starting with Bristo's `dev page` run on a VK or ok.ru episode,
+then the measuring script for `docs/performance.md`.
 
 ## v0.3.0, branch `v0.3-dash`: DASH (build plan item 3)
 

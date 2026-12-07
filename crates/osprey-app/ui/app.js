@@ -635,7 +635,12 @@ function renderNet(n) {
     m.classList.toggle('on', on);
     m.querySelector('input[type=radio]').checked = on;
   });
-  if (n.mode.mode === 'secure_dns') $('dns-provider').value = n.mode.provider;
+  if (n.mode.mode === 'secure_dns') {
+    const own = /^https:\/\//i.test(n.mode.provider);
+    if (document.activeElement !== $('dns-provider')) $('dns-provider').value = own ? 'own' : n.mode.provider;
+    if (own && document.activeElement !== $('dns-own')) $('dns-own').value = n.mode.provider;
+  }
+  $('dns-own').hidden = $('dns-provider').value !== 'own';
   if (n.mode.mode === 'vpn' && document.activeElement !== $('vpn-proxy')) $('vpn-proxy').value = n.mode.proxy;
   const found = (el, addr) => { el.textContent = addr ? 'running' : 'not found'; el.classList.toggle('found', !!addr); };
   found($('tor-found'), n.tor_found);
@@ -646,6 +651,8 @@ function renderNet(n) {
   $('filters-ads').checked = n.block_ads;
   if (document.activeElement !== $('tor-circuits')) $('tor-circuits').value = String(n.tor_circuits);
   $('restore-tabs').checked = n.restore_tabs;
+  $('gpc').checked = n.gpc;
+  renderSearch(n);
   if (document.activeElement !== $('speed-limit')) $('speed-limit').value = String(n.speed_limit_kbps);
   document.body.classList.toggle('always-private', !!n.always_private);
   $('stats').innerHTML = `
@@ -656,7 +663,15 @@ function renderNet(n) {
 
 function chooseMode(key) {
   let mode;
-  if (key === 'secure_dns') mode = { mode: 'secure_dns', provider: $('dns-provider').value };
+  if (key === 'secure_dns') {
+    let provider = $('dns-provider').value;
+    if (provider === 'own') {
+      $('dns-own').hidden = false;
+      provider = $('dns-own').value.trim();
+      if (!provider) { $('dns-own').focus(); return; }
+    }
+    mode = { mode: 'secure_dns', provider };
+  }
   else if (key === 'vpn') {
     const proxy = $('vpn-proxy').value.trim();
     if (!proxy) { $('vpn-proxy').focus(); return; }
@@ -672,6 +687,7 @@ $('modes').addEventListener('change', (e) => {
   if (e.target.id === 'dns-provider') chooseMode('secure_dns');
 });
 $('vpn-proxy').addEventListener('keydown', (e) => { if (e.key === 'Enter') chooseMode('vpn'); });
+$('dns-own').addEventListener('keydown', (e) => { if (e.key === 'Enter') chooseMode('secure_dns'); });
 const setAds = (on) => invoke('ads_set', { on }).then(() => invoke('net_status')).then(renderNet).catch(report);
 $('block-ads').addEventListener('change', (e) => setAds(e.target.checked));
 $('filters-ads').addEventListener('change', (e) => setAds(e.target.checked));
@@ -680,6 +696,45 @@ $('always-private').addEventListener('change', (e) => setPrefs({ always_private:
 $('set-style').addEventListener('change', (e) => setPrefs({ download_style: e.target.value }));
 $('tor-circuits').addEventListener('change', (e) => setPrefs({ tor_circuits: Number(e.target.value) }));
 $('restore-tabs').addEventListener('change', (e) => setPrefs({ restore_tabs: e.target.checked }));
+$('gpc').addEventListener('change', (e) => setPrefs({ gpc: e.target.checked }));
+
+// ---------- search engine ----------
+let pickingOwn = false; // "My own" picked, address not saved yet
+function renderSearch(n) {
+  const sel = $('search-engine');
+  if (!sel.options.length) {
+    sel.innerHTML = (n.engines || []).map((e) => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('') +
+      '<option value="custom">My own</option>';
+  }
+  if (document.activeElement !== sel && !pickingOwn) sel.value = n.search;
+  $('search-own').hidden = !(n.search === 'custom' || pickingOwn);
+  if (document.activeElement !== $('search-custom')) $('search-custom').value = n.search_custom || '';
+}
+function searchNote(text, bad) {
+  const note = $('search-custom-note');
+  note.textContent = text;
+  note.classList.toggle('problem', !!bad);
+}
+$('search-engine').addEventListener('change', (e) => {
+  pickingOwn = e.target.value === 'custom';
+  if (pickingOwn) {
+    $('search-own').hidden = false;
+    if (!$('search-custom').value.trim()) { $('search-custom').focus(); return; }
+    saveOwnSearch();
+    return;
+  }
+  searchNote('Put %s where the words go.');
+  setPrefs({ search: e.target.value });
+});
+function saveOwnSearch() {
+  const text = $('search-custom').value.trim();
+  if (!text) { $('search-custom').focus(); return; }
+  invoke('prefs_set', { prefs: { search_custom: text } })
+    .then((n) => { pickingOwn = false; renderNet(n); searchNote('Saved. New tabs and the address bar search with it.'); })
+    .catch((err) => searchNote(String(err), true));
+}
+$('search-custom-go').addEventListener('click', saveOwnSearch);
+$('search-custom').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveOwnSearch(); });
 $('speed-limit').addEventListener('change', (e) => setPrefs({ speed_limit_kbps: Number(e.target.value) }));
 $('clear-data').onclick = (e) => {
   const b = e.currentTarget;
@@ -876,6 +931,8 @@ function renderSettings(v) {
   });
   $('set-calm').checked = v.reduce_effects;
   $('about-version').textContent = v.version;
+  setHTML($('outside-list'), (v.outside || []).map((o) => `
+    <div class="opt"><div><strong>${esc(o.host)}</strong><small>${esc(o.when)}. ${esc(o.why)}.</small></div></div>`).join(''));
 }
 
 const change = (c) => invoke('settings_set', { change: c }).then(renderSettings).catch(report);
@@ -918,10 +975,61 @@ $('themes').addEventListener('click', (e) => {
 $('set-calm').addEventListener('change', (e) => change({ reduce_effects: e.target.checked }));
 
 function renderTools(v) {
-  $('tool-ytdlp').textContent = v.ytdlp ? 'Version ' + v.ytdlp : 'Not installed yet. BM Osprey downloads it on its own.';
-  $('tool-deno').textContent = v.deno ? v.deno : 'Not installed yet. yt-dlp needs it for some sites.';
+  $('tool-ytdlp').textContent = v.ytdlp ? 'Version ' + v.ytdlp : 'Not installed.';
+  $('tool-deno').textContent = v.deno ? v.deno : 'Not installed. yt-dlp needs it for YouTube.';
   if (v.report.length) $('tool-report').textContent = v.report.join('. ');
 }
+
+// yt-dlp and Deno are only downloaded after a yes, from this notice or
+// from the switch in Settings, About.
+state.tools = null;
+const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0);
+function fetchingText(f) {
+  const name = f.tool.replace(/\.exe$/, '');
+  return f.total ? `Getting ${name}: ${mb(f.got)} of ${mb(f.total)} MB` : `Getting ${name}: ${mb(f.got)} MB`;
+}
+function renderToolsState(s) {
+  state.tools = s;
+  const note = $('tools-note');
+  let h = '';
+  if (s.fetching) {
+    const f = s.fetching;
+    const p = f.total ? Math.min(100, (f.got / f.total) * 100) : 0;
+    h = `<strong>${esc(fetchingText(f))}</strong><p>It goes through your route. The Media panel keeps working meanwhile.</p>
+      <div class="barx running" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p)}"><i style="--p:${p.toFixed(1)}%"></i></div>`;
+  } else if (s.choice === 'ask') {
+    h = `<strong>Find videos on more sites?</strong>
+      <p>yt-dlp knows more than a thousand sites, and Deno is what it needs for YouTube. Getting them is a one-time download of about 65 MB from GitHub, through your route, then a check once a day. Until then BM Osprey finds media with its own capture.</p>
+      <div class="acts"><button class="btn primary" data-tools="yes">Get them</button><button class="btn" data-tools="no">Not now</button></div>`;
+  } else if (s.choice === 'yes' && s.error && !s.installed) {
+    h = `<strong>Could not get yt-dlp and Deno</strong><p>${esc(s.error)}</p>
+      <div class="acts"><button class="btn" data-tools="retry">Try again</button></div>`;
+  }
+  setHTML(note, h);
+  note.hidden = !h;
+  $('set-tools').checked = s.choice === 'yes';
+  $('tools-choice').textContent = s.choice === 'yes'
+    ? 'Kept up to date, checked once a day, through your route.'
+    : s.choice === 'no'
+      ? 'Off. Nothing is downloaded, and the Media panel uses BM Osprey\'s own capture.'
+      : 'Not asked yet. Nothing is downloaded until you turn this on.';
+  if (s.fetching) $('tool-report').textContent = fetchingText(s.fetching);
+  else if (s.error) $('tool-report').textContent = s.error;
+}
+$('tools-note').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tools]');
+  if (!b) return;
+  b.disabled = true;
+  if (b.dataset.tools === 'retry') invoke('tools_update').catch(report);
+  else invoke('tools_choose', { yes: b.dataset.tools === 'yes' }).then(renderToolsState).catch(report);
+});
+$('set-tools').addEventListener('change', (e) => invoke('tools_choose', { yes: e.target.checked }).then(renderToolsState).catch(report));
+listen('tools', (s) => {
+  const was = state.tools;
+  renderToolsState(s);
+  if (was && was.fetching && !s.fetching) loadTools();
+});
+invoke('tools_status').then(renderToolsState).catch(() => {});
 function loadTools() { invoke('tools_view').then(renderTools).catch(report); }
 $('tools-update').onclick = (e) => {
   const b = e.currentTarget;

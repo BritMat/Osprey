@@ -38,7 +38,13 @@ impl NetMode {
     pub fn label(&self) -> String {
         match self {
             Self::Direct => "Direct".into(),
-            Self::SecureDns { provider } => format!("Secure DNS · {provider}"),
+            Self::SecureDns { provider } => {
+                // A server of your own shows by its name, not the whole address.
+                let name = url::Url::parse(provider)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string));
+                format!("Secure DNS · {}", name.as_deref().unwrap_or(provider))
+            }
             Self::Warp => "WARP".into(),
             Self::Vpn { .. } => "VPN".into(),
             Self::Tor => "Tor".into(),
@@ -85,12 +91,24 @@ impl NetMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadStyle {
-    /// Like the page's own player: two connections at a time with small
+    /// Like the page's own player: four connections at a time with small
     /// random pauses. Hardest for a site to tell apart from watching.
     #[default]
     Natural,
-    /// Six connections, no pauses. Much faster, and easier to spot.
+    /// Eight connections (more over Tor, two per circuit), no pauses.
+    /// Much faster, and easier to spot.
     Fast,
+}
+
+/// Whether BM Osprey may download yt-dlp and Deno and keep them current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolsChoice {
+    /// Not asked yet. Nothing is downloaded until the person answers.
+    #[default]
+    Ask,
+    Yes,
+    No,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +154,16 @@ pub struct AppSettings {
     pub cache_mb: u32,
     /// Ids of filter lists that are switched off.
     pub lists_off: Vec<String>,
+    /// yt-dlp and Deno: asked once, before anything is downloaded.
+    pub tools: ToolsChoice,
+    /// Global Privacy Control: tell sites not to sell or share what they
+    /// learn about you. Always on in private tabs.
+    pub gpc: bool,
+    /// Search engine for words typed in the address bar: an id from
+    /// `search::ENGINES` or "custom".
+    pub search: String,
+    /// The person's own search address, with %s for the words.
+    pub search_custom: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -158,6 +186,10 @@ impl Default for AppSettings {
             hardware_acceleration: true,
             cache_mb: 0,
             lists_off: Vec::new(),
+            tools: ToolsChoice::Ask,
+            gpc: true,
+            search: crate::search::DEFAULT.into(),
+            search_custom: None,
         }
     }
 }
@@ -215,6 +247,21 @@ mod tests {
                 dns: DnsMode::Cloudflare
             }
         );
+        let own = NetMode::SecureDns {
+            provider: "https://dns.example/dns-query".into(),
+        };
+        assert_eq!(
+            own.upstream(None).unwrap(),
+            Upstream::Direct {
+                dns: DnsMode::Own("https://dns.example/dns-query".into())
+            }
+        );
+        assert_eq!(own.label(), "Secure DNS · dns.example");
+        assert!(NetMode::SecureDns {
+            provider: "http://dns.example/dns-query".into()
+        }
+        .upstream(None)
+        .is_err());
         assert!(
             matches!(NetMode::Warp.upstream(None).unwrap(), Upstream::Socks5 { addr, .. } if addr == "127.0.0.1:40000")
         );

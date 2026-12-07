@@ -49,6 +49,8 @@
     "allow-filters-rules-set",
     "allow-tools-view",
     "allow-tools-update",
+    "allow-tools-status",
+    "allow-tools-choose",
     "allow-cache-clear",
     "allow-scripts-view",
     "allow-script-install",

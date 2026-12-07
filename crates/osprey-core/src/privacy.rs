@@ -6,21 +6,25 @@
 //!   Proxies always use remote DNS (`socks5h`), so the names of the sites
 //!   you visit are never looked up on your own connection.
 //! - **DNS**: when going direct, names can be resolved over encrypted
-//!   DNS-over-HTTPS (Cloudflare 1.1.1.1, Quad9 or Google) instead of your
-//!   ISP's resolver. The DoH servers are reached by IP address, so even
-//!   that first lookup never touches the system resolver.
+//!   DNS-over-HTTPS (Cloudflare 1.1.1.1, Quad9, Google, or a server of
+//!   your own) instead of your ISP's resolver. The DoH servers are reached
+//!   by IP address, so even that first lookup never touches the system
+//!   resolver. A server of your own given by name is looked up once
+//!   through Cloudflare's.
 //! - **Identity**: a generic browser identity (the same user agent and
 //!   language headers Tor Browser sends) instead of "BM-Osprey/0.1".
 //!
 //! Tor mode fails closed. If Tor is not running, nothing is sent at all.
 //! There is no silent fallback to a direct connection.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use hickory_resolver::config::{ResolverConfig, CLOUDFLARE, GOOGLE, QUAD9};
+use hickory_resolver::config::{
+    ConnectionConfig, NameServerConfig, ResolverConfig, CLOUDFLARE, GOOGLE, QUAD9,
+};
 use hickory_resolver::TokioResolver;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
@@ -46,7 +50,7 @@ pub enum Route {
     Tor(Option<String>),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DnsMode {
     /// Whatever the computer is set to use, usually the ISP.
     #[default]
@@ -57,6 +61,9 @@ pub enum DnsMode {
     Quad9,
     /// Google 8.8.8.8 over HTTPS.
     Google,
+    /// A DNS-over-HTTPS server of your own, by its https address, for
+    /// example `https://dns.example/dns-query`.
+    Own(String),
 }
 
 impl FromStr for DnsMode {
@@ -67,9 +74,11 @@ impl FromStr for DnsMode {
             "cloudflare" | "1.1.1.1" | "1.0.0.1" => Self::Cloudflare,
             "quad9" | "9.9.9.9" => Self::Quad9,
             "google" | "8.8.8.8" => Self::Google,
+            other if other.starts_with("https://") => Self::Own(OwnServer::parse(s)?.address),
             other => {
                 return Err(Error::Unsupported(format!(
-                    "unknown DNS '{other}'. Use cloudflare (1.1.1.1), quad9, google or system"
+                    "unknown DNS '{other}'. Use cloudflare (1.1.1.1), quad9, google, system, \
+                     or the https address of a DNS-over-HTTPS server"
                 )))
             }
         })
@@ -77,13 +86,76 @@ impl FromStr for DnsMode {
 }
 
 impl DnsMode {
-    pub fn describe(self) -> &'static str {
+    pub fn describe(&self) -> String {
         match self {
-            Self::System => "system DNS (usually your ISP, not encrypted)",
-            Self::Cloudflare => "Cloudflare 1.1.1.1 over HTTPS (encrypted)",
-            Self::Quad9 => "Quad9 9.9.9.9 over HTTPS (encrypted)",
-            Self::Google => "Google 8.8.8.8 over HTTPS (encrypted)",
+            Self::System => "system DNS (usually your ISP, not encrypted)".into(),
+            Self::Cloudflare => "Cloudflare 1.1.1.1 over HTTPS (encrypted)".into(),
+            Self::Quad9 => "Quad9 9.9.9.9 over HTTPS (encrypted)".into(),
+            Self::Google => "Google 8.8.8.8 over HTTPS (encrypted)".into(),
+            Self::Own(address) => format!("{address} over HTTPS (encrypted)"),
         }
+    }
+
+    /// The text to save for this choice, which `from_str` reads back.
+    pub fn key(&self) -> String {
+        match self {
+            Self::System => "system".into(),
+            Self::Cloudflare => "cloudflare".into(),
+            Self::Quad9 => "quad9".into(),
+            Self::Google => "google".into(),
+            Self::Own(address) => address.clone(),
+        }
+    }
+}
+
+/// A DNS-over-HTTPS server typed by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnServer {
+    /// The address as it is kept, tidied.
+    pub address: String,
+    /// The name in its certificate, or the IP address when it was given.
+    pub name: String,
+    pub ip: Option<IpAddr>,
+    pub port: u16,
+    pub path: String,
+}
+
+impl OwnServer {
+    /// Reads an address like `https://dns.example/dns-query`. The RFC 8484
+    /// form with `{?dns}` at the end is taken too.
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        let bad = |why: &str| Error::Unsupported(format!("'{}' {why}", text.trim()));
+        let trimmed = text.trim().trim_end_matches("{?dns}");
+        let u = url::Url::parse(trimmed).map_err(|_| bad("is not a web address"))?;
+        if u.scheme() != "https" {
+            return Err(bad("must start with https://"));
+        }
+        if !u.username().is_empty() || u.password().is_some() {
+            return Err(bad("must not hold a user name or password"));
+        }
+        if u.query().is_some() || u.fragment().is_some() {
+            return Err(bad("must not have a ? or # part"));
+        }
+        let (name, ip) = match u.host() {
+            Some(url::Host::Domain(d)) => (d.to_string(), None),
+            Some(url::Host::Ipv4(ip)) => (ip.to_string(), Some(IpAddr::V4(ip))),
+            Some(url::Host::Ipv6(ip)) => (ip.to_string(), Some(IpAddr::V6(ip))),
+            None => return Err(bad("has no server name")),
+        };
+        let path = match u.path() {
+            "" | "/" => "/dns-query".to_string(),
+            p => p.to_string(),
+        };
+        let port = u.port().unwrap_or(443);
+        let mut address = u.clone();
+        address.set_path(&path);
+        Ok(Self {
+            address: address.to_string(),
+            name,
+            ip,
+            port,
+            path,
+        })
     }
 }
 
@@ -152,7 +224,7 @@ impl Privacy {
         };
         let mut parts = vec![route];
         if self.route == Route::Direct {
-            parts.push(self.dns.describe().to_string());
+            parts.push(self.dns.describe());
         } else {
             parts.push("DNS resolved by the proxy".to_string());
         }
@@ -164,7 +236,7 @@ impl Privacy {
 
     /// The DoH resolver to install, when one is wanted.
     pub(crate) fn resolver(&self) -> Option<Arc<DohResolver>> {
-        doh_resolver(self.dns)
+        doh_resolver(&self.dns)
     }
 }
 
@@ -237,13 +309,29 @@ pub async fn find_tor(custom: Option<&str>) -> Result<String> {
 }
 
 /// DNS-over-HTTPS resolver plugged into reqwest.
-pub(crate) struct DohResolver(TokioResolver);
+pub(crate) struct DohResolver(Arc<Inner>);
+
+enum Inner {
+    /// A fixed server, set up at once.
+    Ready(TokioResolver),
+    /// A server of your own, set up on first use.
+    Own(OwnServer, tokio::sync::OnceCell<TokioResolver>),
+}
+
+impl DohResolver {
+    async fn get(&self) -> Result<TokioResolver> {
+        match self.0.as_ref() {
+            Inner::Ready(r) => Ok(r.clone()),
+            Inner::Own(server, ready) => ready.get_or_try_init(|| build_own(server)).await.cloned(),
+        }
+    }
+}
 
 impl Resolve for DohResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let resolver = self.0.clone();
+        let me = DohResolver(self.0.clone());
         Box::pin(async move {
-            let lookup = resolver.lookup_ip(name.as_str()).await?;
+            let lookup = me.get().await?.lookup_ip(name.as_str()).await?;
             let addrs: Vec<SocketAddr> = lookup.iter().map(|ip| SocketAddr::new(ip, 0)).collect();
             if addrs.is_empty() {
                 return Err(format!("encrypted DNS found no address for {}", name.as_str()).into());
@@ -254,37 +342,102 @@ impl Resolve for DohResolver {
     }
 }
 
-fn doh_resolver(mode: DnsMode) -> Option<Arc<DohResolver>> {
+fn doh_resolver(mode: &DnsMode) -> Option<Arc<DohResolver>> {
     static CF: OnceLock<Option<Arc<DohResolver>>> = OnceLock::new();
     static Q9: OnceLock<Option<Arc<DohResolver>>> = OnceLock::new();
     static GG: OnceLock<Option<Arc<DohResolver>>> = OnceLock::new();
+    // The last server of your own, so its first lookup is made once.
+    static OWN: Mutex<Option<(String, Arc<DohResolver>)>> = Mutex::new(None);
     let (cell, group) = match mode {
         DnsMode::System => return None,
         DnsMode::Cloudflare => (&CF, CLOUDFLARE),
         DnsMode::Quad9 => (&Q9, QUAD9),
         DnsMode::Google => (&GG, GOOGLE),
+        DnsMode::Own(address) => {
+            let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, r)) = own.as_ref().filter(|(a, _)| a == address) {
+                return Some(r.clone());
+            }
+            let server = OwnServer::parse(address).ok()?;
+            let r = Arc::new(DohResolver(Arc::new(Inner::Own(
+                server,
+                tokio::sync::OnceCell::new(),
+            ))));
+            *own = Some((address.clone(), r.clone()));
+            return Some(r);
+        }
     };
     cell.get_or_init(|| {
-        let builder = TokioResolver::builder_with_config(
-            ResolverConfig::https(&group),
-            hickory_resolver::net::runtime::TokioRuntimeProvider::default(),
-        );
-        builder.build().ok().map(|r| Arc::new(DohResolver(r)))
+        build(ResolverConfig::https(&group))
+            .ok()
+            .map(|r| Arc::new(DohResolver(Arc::new(Inner::Ready(r)))))
     })
     .clone()
 }
 
+fn build(config: ResolverConfig) -> Result<TokioResolver> {
+    TokioResolver::builder_with_config(
+        config,
+        hickory_resolver::net::runtime::TokioRuntimeProvider::default(),
+    )
+    .build()
+    .map_err(|e| Error::Unsupported(format!("cannot set up encrypted DNS: {e}")))
+}
+
+/// Sets up a server of your own. Given by name, its addresses are looked
+/// up once through Cloudflare's encrypted DNS, so the system resolver is
+/// never asked.
+async fn build_own(server: &OwnServer) -> Result<TokioResolver> {
+    let ips: Vec<IpAddr> = match server.ip {
+        Some(ip) => vec![ip],
+        None => {
+            let cf = match doh_resolver(&DnsMode::Cloudflare).map(|r| r.0.clone()) {
+                Some(inner) => match inner.as_ref() {
+                    Inner::Ready(r) => r.clone(),
+                    Inner::Own(..) => unreachable!("Cloudflare is a fixed server"),
+                },
+                None => return Err(Error::Unsupported("cannot set up encrypted DNS".into())),
+            };
+            let found = cf.lookup_ip(server.name.as_str()).await.map_err(|e| {
+                Error::Unsupported(format!(
+                    "could not find {} through Cloudflare's DNS: {e}",
+                    server.name
+                ))
+            })?;
+            found.iter().collect()
+        }
+    };
+    let name: Arc<str> = Arc::from(server.name.as_str());
+    let path: Arc<str> = Arc::from(server.path.as_str());
+    let servers = ips
+        .into_iter()
+        .map(|ip| {
+            let mut c = ConnectionConfig::https(name.clone(), Some(path.clone()));
+            c.port = server.port;
+            NameServerConfig::new(ip, true, vec![c])
+        })
+        .collect();
+    build(ResolverConfig::from_parts(None, vec![], servers))
+}
+
 /// Looks up `host` through the encrypted DNS server directly. Used by
-/// the privacy check to prove DoH works on this computer.
-pub async fn doh_lookup(mode: DnsMode, host: &str) -> Result<Vec<std::net::IpAddr>> {
+/// the gateway, and by the privacy check to prove DoH works on this
+/// computer.
+pub async fn doh_lookup(mode: &DnsMode, host: &str) -> Result<Vec<std::net::IpAddr>> {
     let resolver = doh_resolver(mode)
         .ok_or_else(|| Error::Unsupported("encrypted DNS is not switched on".into()))?;
-    let lookup = tokio::time::timeout(Duration::from_secs(10), resolver.0.lookup_ip(host))
-        .await
-        .map_err(|_| {
-            Error::Unsupported("encrypted DNS server did not answer in 10 seconds".into())
-        })?
-        .map_err(|e| Error::Unsupported(format!("encrypted DNS lookup failed: {e}")))?;
+    let lookup = tokio::time::timeout(Duration::from_secs(10), async {
+        resolver
+            .get()
+            .await?
+            .lookup_ip(host)
+            .await
+            .map_err(|e| Error::Unsupported(format!("encrypted DNS lookup failed: {e}")))
+    })
+    .await
+    .map_err(|_| {
+        Error::Unsupported("encrypted DNS server did not answer in 10 seconds".into())
+    })??;
     Ok(lookup.iter().collect())
 }
 
@@ -325,7 +478,7 @@ pub async fn check_exposure(opts: &crate::client::RequestOptions) -> Exposure {
         ..Default::default()
     };
     if opts.privacy.route == Route::Direct && opts.privacy.dns != DnsMode::System {
-        out.dns_test = Some(match doh_lookup(opts.privacy.dns, "example.com").await {
+        out.dns_test = Some(match doh_lookup(&opts.privacy.dns, "example.com").await {
             Ok(ips) => format!(
                 "example.com resolved to {} through {}",
                 ips.first().map(|i| i.to_string()).unwrap_or_default(),
@@ -417,6 +570,48 @@ mod tests {
         assert_eq!("quad9".parse::<DnsMode>().unwrap(), DnsMode::Quad9);
         assert_eq!("system".parse::<DnsMode>().unwrap(), DnsMode::System);
         assert!("8.8.4.4.4".parse::<DnsMode>().is_err());
+    }
+
+    #[test]
+    fn own_dns_servers() {
+        let own = |s: &str| s.parse::<DnsMode>();
+        assert_eq!(
+            own("https://dns.example/dns-query").unwrap(),
+            DnsMode::Own("https://dns.example/dns-query".into())
+        );
+        // A bare server gets the usual path, and the RFC 8484 form is read.
+        assert_eq!(
+            own(" https://dns.example ").unwrap().key(),
+            "https://dns.example/dns-query"
+        );
+        assert_eq!(
+            own("https://dns.example/q{?dns}").unwrap().key(),
+            "https://dns.example/q"
+        );
+        // The path keeps its case, and the saved text reads back the same.
+        let m = own("https://dns.example:8443/Family").unwrap();
+        assert_eq!(own(&m.key()).unwrap(), m);
+        let s = OwnServer::parse(&m.key()).unwrap();
+        assert_eq!(
+            (s.name.as_str(), s.port, s.path.as_str(), s.ip),
+            ("dns.example", 8443, "/Family", None)
+        );
+        let s = OwnServer::parse("https://[2606:4700:4700::1111]/dns-query").unwrap();
+        assert_eq!(s.ip, Some("2606:4700:4700::1111".parse().unwrap()));
+        assert_eq!(s.name, "2606:4700:4700::1111");
+        for bad in [
+            "http://dns.example/dns-query",
+            "https://user:pw@dns.example/dns-query",
+            "https://dns.example/dns-query?dns=AAAB",
+            "https://dns.example/dns-query#x",
+            "https://",
+        ] {
+            assert!(own(bad).is_err(), "{bad}");
+        }
+        assert!(own("https://dns.example")
+            .unwrap()
+            .describe()
+            .contains("dns.example"));
     }
 
     #[test]
