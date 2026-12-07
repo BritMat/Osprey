@@ -86,6 +86,8 @@ pub struct SettingsView {
     lists: Vec<ListView>,
     custom_rules: String,
     bypass_vip_key_set: bool,
+    /// Every outside address the app contacts by itself (About).
+    outside: &'static [osprey_core::outside::Outside],
 }
 
 fn saved_at(path: &Path) -> Option<u64> {
@@ -157,6 +159,7 @@ pub fn view(app: &AppHandle) -> SettingsView {
         lists,
         custom_rules: std::fs::read_to_string(dir.join(USER_RULES_FILE)).unwrap_or_default(),
         bypass_vip_key_set: s.bypass_vip_key.as_deref().is_some_and(|k| !k.is_empty()),
+        outside: osprey_core::outside::LIST,
     }
 }
 

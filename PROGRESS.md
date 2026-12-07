@@ -1,6 +1,36 @@
 # Progress
 
-Last updated: 7 Dec 2026, by Claude in a cloud session (no Windows build).
+Last updated: 7 Dec 2026 (evening), by Claude in a cloud session (no Windows build).
+
+## v0.4 Solid ground, branch `v0.4-solid` (from 7 Dec 2026)
+
+Bristo said to carry on with the build and to drop the BM Aegis
+integration for now (the roadmap already has it out). This branch starts
+from `roadmap-2027` (PR #3), so it holds the roadmap too.
+
+Done:
+
+- The Linux capture hook ran for the first time, in this cloud session
+  under Xvfb (WebKitGTK 2.52) against a local page with an MP4, an HLS
+  stream and a DASH stream. HLS and DASH were captured with their real
+  status and type and listed. WebKitGTK shows Referer and User-Agent but
+  not Cookie, and the app's checks still sent the page's cookie from the
+  tab's cookie store. CLAUDE.md has the details and the command.
+- `--probe-format` falls back to a stream the app found itself when no
+  yt-dlp card has that height (`test_stream` in `src/probe.rs`), and
+  `dev page "URL" 30 0` passes it. Under Xvfb the real app previewed the
+  local DASH stream to the end through its own preview server and saved
+  it. The dev.bat change was not run (no Windows here).
+- Privacy list: `osprey-core/src/outside.rs` lists every outside address
+  the app contacts by itself, with when and why. `tests/outside.rs` reads
+  the shipped code and fails on any address not on the list (checked by
+  planting one, before and after a test module), and checks that
+  `docs/privacy.md` names them all. `docs/privacy.md` is new. Settings,
+  About shows the list (interface checks 18 of 18, with a screenshot).
+
+Next on this branch, in order: ask before the first tools download and
+show its progress, keep half-fetched stream pieces on pause, a crate
+security audit in CI, the measuring script and `docs/performance.md`.
 
 ## New roadmap, branch `roadmap-2027` (7 Dec 2026)
 

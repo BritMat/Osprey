@@ -75,6 +75,11 @@
     engine_settings: true, hardware_acceleration: true, cache_mb: 250, cache_used: 84 * 1048576, restart_needed: false, block_ads: true,
     lists: [{ id: 'easylist', name: 'EasyList', have: true, saved: now - 86400, on: true }, { id: 'easyprivacy', name: 'EasyPrivacy', have: true, saved: now - 86400, on: true }, { id: 'ubo', name: 'uBlock filters', have: false, saved: null, on: false }],
     custom_rules: '! My rules\n||ads.example^', theme: 'sea', reduce_effects: false,
+    outside: [
+      { host: 'github.com', when: 'On first start, then at most once a day', why: 'Gets yt-dlp and Deno, and later their new versions' },
+      { host: 'easylist.to', when: 'When you press Update now under Ad and content filters', why: 'EasyList and EasyPrivacy, the ad and tracker lists' },
+      { host: 'duckduckgo.com', when: 'Only when you type a search into the address bar', why: 'The search engine for words that are not an address' },
+    ],
   };
   const scripts = {
     tab: 1, private: false, stale: false, asks: [], menus: [{ id: 'm1', instance: 'i1', name: 'X downloader', caption: 'Download all media' }],

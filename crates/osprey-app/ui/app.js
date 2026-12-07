@@ -876,6 +876,8 @@ function renderSettings(v) {
   });
   $('set-calm').checked = v.reduce_effects;
   $('about-version').textContent = v.version;
+  setHTML($('outside-list'), (v.outside || []).map((o) => `
+    <div class="opt"><div><strong>${esc(o.host)}</strong><small>${esc(o.when)}. ${esc(o.why)}.</small></div></div>`).join(''));
 }
 
 const change = (c) => invoke('settings_set', { change: c }).then(renderSettings).catch(report);

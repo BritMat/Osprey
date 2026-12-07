@@ -72,6 +72,11 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.click('#settings-nav [data-sec="appearance"]');
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(out, 'settings-ember.png') });
+    await page.click('#settings-nav [data-sec="about"]');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(out, 'settings-about.png') });
+    const outside = await page.$$eval('#outside-list .opt strong', (n) => n.map((x) => x.textContent));
+    check('About lists every address the app contacts by itself', outside.length === 3 && outside[0] === 'github.com', outside);
     await page.close();
   }
 

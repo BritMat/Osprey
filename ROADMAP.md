@@ -75,9 +75,11 @@ Prove:
 - [ ] The app window items PROGRESS.md lists as never tried: settings
       cover, Clear cache, export and import by real clicks, Update now for
       lists and tools, the old data folder move on a real profile
-- [ ] The Linux capture hook, which has never run, in particular whether
-      WebKitGTK gives Referer and Cookie
-- [ ] A preview of a DASH stream through the app's own preview server
+- [x] The Linux capture hook, which has never run, in particular whether
+      WebKitGTK gives Referer and Cookie (ran under Xvfb on a local page,
+      a real site and desktop are still to try)
+- [x] A preview of a DASH stream through the app's own preview server
+      (Linux, local stream)
 
 Measure (new `docs/performance.md`, filled in by a script so it can be
 run again for every release):
@@ -92,13 +94,13 @@ run again for every release):
 
 Privacy inventory (new `docs/privacy.md`):
 
-- [ ] Every request BM Osprey makes that is not a page the person opened,
+- [x] Every request BM Osprey makes that is not a page the person opened,
       with when and why: tool updates (yt-dlp, Deno), filter lists, the
       privacy checks (check.torproject.org, the cloudflare.com trace),
       bypass.vip when a key is set
-- [ ] A test that fails when code adds a new outside address that is not
+- [x] A test that fails when code adds a new outside address that is not
       in that list
-- [ ] The same list in Settings, About, so anyone can see it
+- [x] The same list in Settings, About, so anyone can see it
 
 Fix:
 
