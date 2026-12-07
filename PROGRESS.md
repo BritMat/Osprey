@@ -39,9 +39,16 @@ Done:
 - The `DownloadStyle` comments said two and six connections, the code and
   its tests use four and eight. Comments fixed.
 
-Next on this branch, in order: keep half-fetched stream pieces on pause
-(`hls/` piece downloader), a crate security audit in CI, the measuring
-script and `docs/performance.md`.
+- Half-fetched stream pieces are kept. `fetch_to_file` in `hls/mod.rs`
+  writes each piece to `NNNNNN.part` as it arrives, and on a resume or a
+  retry asks for the rest. It appends only when the server answers 206
+  with the asked start, and starts the piece over once otherwise. Pieces
+  are no longer held whole in memory. Four new tests, one stops a piece
+  halfway the way a pause does and checks only the rest is asked for.
+  All engine tests pass on the new path.
+
+Next on this branch, in order: a crate security audit in CI, the
+measuring script and `docs/performance.md`.
 
 ## New roadmap, branch `roadmap-2027` (7 Dec 2026)
 

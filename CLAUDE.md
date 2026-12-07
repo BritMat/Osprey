@@ -315,8 +315,11 @@ Out of scope: anything that removes DRM (Widevine and similar).
   interface checks.
 - The tool downloads check the published SHA-256. That catches a damaged
   download, not a hacked release, since the sum comes from the same place.
-- Pausing a stream keeps finished pieces only, partly fetched pieces are
-  downloaded again.
+- A half-fetched stream piece is kept in `NNNNNN.part` and carries on
+  after a pause or a dropped connection, when the server sends exactly the
+  rest (`fetch_to_file` in `hls/mod.rs`). Up to 64 KB per piece can still
+  be lost on a pause, the part still in the write buffer. Tested with local
+  servers only.
 - With a speed limit, the speed reading can still swing when the server
   delivers very large chunks (seen on a local test server). The average
   holds the limit.
