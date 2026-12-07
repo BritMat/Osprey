@@ -65,6 +65,17 @@ Done:
   (prints when the window is ready, `ui_ready` in `main.rs`) and now opens
   every address on its command line in its own tab.
 
+- Ladybird ideas (Bristo asked to use features from ladybird.org where
+  possible). First one done: `tests/mangled.rs` feeds thousands of damaged
+  copies of good input to the HLS parser, the DASH reader (with choose and
+  preview_plan) and the sidx reader, and fails on a panic or on more than
+  2 s for one input. It found four overflows (HLS byte ranges, DASH
+  timeline times and piece numbers, preview bandwidth) and a pad width
+  that built gigabyte strings. All fixed, with a test that fails on the old
+  code. A long local run (20,000 rounds on 67 inputs, 60 of them real
+  manifests) passed. In progress next: Global Privacy Control, then a
+  search engine choice and a custom secure DNS server.
+
 Next: Bristo runs `python scripts\measure.py --append docs\performance.md`
 on Windows (with `pip install psutil`), and `dev page "URL" 30 0` on a VK
 or ok.ru episode. Still open in v0.4: CPU with a download running and the
