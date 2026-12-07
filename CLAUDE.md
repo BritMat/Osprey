@@ -190,6 +190,14 @@ episode links if needed.
 10. **Developer mode** switch: no size or type filters, show the drop
     reason on every item, download anything, no "already downloaded" lock.
 
+Where it stands on 7 Dec 2026: items 1, 2, 3, 5 and 6 are done. Item 4 is
+done except previewing a download that is still running. Item 7 has its
+groups, but Images and Subtitles stay empty because nothing collects them
+yet. Items 8, 9, 10 and the rest of 4 and 7 are in ROADMAP.md, v0.7. From
+v0.4 on, ROADMAP.md sets the order: v0.4 prove and measure, v0.5 downloads
+like 1DM+, v0.6 private by default, v0.7 grabber like 1DM+, v0.8 light and
+fast, v0.9 browser comforts, v1.0 ready for everyone.
+
 Out of scope: anything that removes DRM (Widevine and similar).
 
 ## Known gaps

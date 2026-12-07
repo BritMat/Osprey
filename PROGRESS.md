@@ -1,6 +1,30 @@
 # Progress
 
-Last updated: 5 Dec 2026, by Claude in a cloud session (no Windows build).
+Last updated: 7 Dec 2026, by Claude in a cloud session (no Windows build).
+
+## New roadmap, branch `roadmap-2027` (7 Dec 2026)
+
+v0.3.0 is released (four builds, release run green). Bristo asked for a
+roadmap focused on improvement, privacy, optimisation and being like 1DM+
+on Android.
+
+Done: `ROADMAP.md` rewritten. It has a table of 1DM+'s features (from its
+Play Store description and FAQ) next to what BM Osprey has, then releases
+v0.4 (prove and measure), v0.5 (downloads like 1DM+), v0.6 (private by
+default), v0.7 (grabber like 1DM+), v0.8 (light and fast), v0.9 (browser
+comforts), v1.0 (installers, signed builds, updates, languages). The old
+"v0.4 BM Aegis integration" release is gone, since Osprey stays its own
+app. CLAUDE.md says where the build plan stands and that ROADMAP.md sets
+the order from v0.4 on. No code changed.
+
+Checked while writing: the WebView2 settings it names
+(`MemoryUsageTargetLevel`, `PreferredTrackingPreventionLevel`) are in
+Microsoft's reference and not used by the app yet. yt-dlp signs its
+checksum files with GPG (its `build.yml`, `public.key` in its repo).
+Whether Deno signs its releases was not checked.
+
+Next: v0.4, starting with Bristo's `dev page` run on a VK or ok.ru episode,
+then the measuring script for `docs/performance.md`.
 
 ## v0.3.0, branch `v0.3-dash`: DASH (build plan item 3)
 
