@@ -178,9 +178,11 @@
                 <option value="cloudflare">Cloudflare 1.1.1.1</option>
                 <option value="quad9">Quad9</option>
                 <option value="google">Google</option>
+                <option value="own">My own server</option>
               </select>
             </span>
             <span class="mode-desc">Full speed. Your ISP can no longer read which sites you look up. Sites still see your IP address.</span>
+            <input class="field" id="dns-own" spellcheck="false" placeholder="https://example.com/dns-query" aria-label="Address of your own DNS-over-HTTPS server" hidden>
           </label>
           <label class="mode" data-mode="warp">
             <input type="radio" name="mode" value="warp">

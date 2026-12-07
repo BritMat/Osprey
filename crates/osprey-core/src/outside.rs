@@ -43,7 +43,7 @@ pub const LIST: &[Outside] = &[
     },
     Outside {
         host: "cloudflare-dns.com",
-        when: "For every address lookup, only with Secure DNS set to Cloudflare",
+        when: "For every address lookup with Secure DNS set to Cloudflare, and once to find a DNS server of your own given by name",
         why: "Encrypted DNS, so your internet provider does not see the names you look up",
     },
     Outside {

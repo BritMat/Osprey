@@ -92,8 +92,19 @@ Done:
   23, and the new tab page checked in a browser with each engine. Not run
   in the real app's new tab yet.
 
-In progress next: a secure DNS server of your own, then the Ladybird
-write-up in ROADMAP.md and the README.
+- A DNS-over-HTTPS server of your own, as Ladybird lets you set DNS.
+  `DnsMode::Own(address)` in `osprey-core/src/privacy.rs` (no longer
+  `Copy`), read from any `https://` address, with the RFC 8484 `{?dns}`
+  form taken too. Given by name, the server is looked up once through
+  Cloudflare's encrypted DNS, never the system resolver. The network
+  panel has "My own server" under Secure DNS, and the CLI takes the
+  address after `--dns`. Unit tests for reading addresses, interface
+  checks 24 of 24. This cloud machine cannot reach any DNS server
+  directly, so no lookup through a real server was made here (the built
+  in ones fail the same way here). To try it on Windows:
+  `osprey privacy check --dns https://dns.quad9.net/dns-query`.
+
+In progress next: the Ladybird write-up in ROADMAP.md and the README.
 
 Next: Bristo runs `python scripts\measure.py --append docs\performance.md`
 on Windows (with `pip install psutil`), and `dev page "URL" 30 0` on a VK

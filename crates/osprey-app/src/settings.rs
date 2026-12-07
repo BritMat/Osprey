@@ -38,7 +38,13 @@ impl NetMode {
     pub fn label(&self) -> String {
         match self {
             Self::Direct => "Direct".into(),
-            Self::SecureDns { provider } => format!("Secure DNS · {provider}"),
+            Self::SecureDns { provider } => {
+                // A server of your own shows by its name, not the whole address.
+                let name = url::Url::parse(provider)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string));
+                format!("Secure DNS · {}", name.as_deref().unwrap_or(provider))
+            }
             Self::Warp => "WARP".into(),
             Self::Vpn { .. } => "VPN".into(),
             Self::Tor => "Tor".into(),
@@ -241,6 +247,21 @@ mod tests {
                 dns: DnsMode::Cloudflare
             }
         );
+        let own = NetMode::SecureDns {
+            provider: "https://dns.example/dns-query".into(),
+        };
+        assert_eq!(
+            own.upstream(None).unwrap(),
+            Upstream::Direct {
+                dns: DnsMode::Own("https://dns.example/dns-query".into())
+            }
+        );
+        assert_eq!(own.label(), "Secure DNS · dns.example");
+        assert!(NetMode::SecureDns {
+            provider: "http://dns.example/dns-query".into()
+        }
+        .upstream(None)
+        .is_err());
         assert!(
             matches!(NetMode::Warp.upstream(None).unwrap(), Upstream::Socks5 { addr, .. } if addr == "127.0.0.1:40000")
         );

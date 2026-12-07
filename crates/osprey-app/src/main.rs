@@ -1241,6 +1241,16 @@ async fn layout(app: AppHandle, panel_open: bool, covered: Option<bool>) -> Res<
 #[tauri::command]
 async fn net_set(app: AppHandle, mode: NetMode) -> Res<NetView> {
     let st = app.state::<AppState>();
+    // A DNS server typed by hand is kept tidied, the way it will be read.
+    let mode = match mode {
+        NetMode::SecureDns { provider } => NetMode::SecureDns {
+            provider: provider
+                .parse::<osprey_core::DnsMode>()
+                .map_err(|e| e.to_string())?
+                .key(),
+        },
+        other => other,
+    };
     let tor = if mode == NetMode::Tor {
         osprey_core::privacy::find_tor(None).await.ok()
     } else {

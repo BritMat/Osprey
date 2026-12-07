@@ -140,6 +140,23 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
       net.search === 'custom' && net.search_custom === 'https://search.example/?q=%s' &&
       await page.locator('#search-engine').inputValue() === 'custom' && errors.length === 0,
       { engines, boxShown, refusal, search: net.search, custom: net.search_custom, errors });
+
+    await page.selectOption('#dns-provider', 'own');
+    await page.waitForTimeout(80);
+    const ownShown = await page.locator('#dns-own').isVisible();
+    await page.fill('#dns-own', 'http://dns.example.com/dns-query');
+    await page.press('#dns-own', 'Enter');
+    await page.waitForTimeout(80);
+    const dnsRefusal = await page.locator('#net-status').textContent();
+    await page.fill('#dns-own', 'https://dns.example.com/dns-query');
+    await page.press('#dns-own', 'Enter');
+    await page.waitForTimeout(80);
+    const mode = await page.evaluate(() => window.__osprey.net.mode);
+    await page.locator('#dns-own').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(out, 'network-own-dns.png') });
+    check('a DNS server of your own can be typed, and http is refused',
+      ownShown && /https/.test(dnsRefusal) && mode.provider === 'https://dns.example.com/dns-query' && errors.length === 0,
+      { ownShown, dnsRefusal, mode, errors });
     await page.close();
   }
 

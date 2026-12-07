@@ -24,7 +24,7 @@ next section). Settings, About shows the same list.
 | `raw.githubusercontent.com` | The same | Spare copies of the filter lists, if the main address fails |
 | `ublockorigin.github.io` | The same | uBlock Origin's own filter lists |
 | `pgl.yoyo.org` | The same | Peter Lowe's list of ad and tracking servers |
-| `cloudflare-dns.com` | For every address lookup, only with Secure DNS set to Cloudflare | Encrypted DNS, so your internet provider does not see the names you look up |
+| `cloudflare-dns.com` | For every address lookup with Secure DNS set to Cloudflare, and once to find a DNS server of your own given by name | Encrypted DNS, so your internet provider does not see the names you look up |
 | `dns.quad9.net` | The same, with Secure DNS set to Quad9 | Encrypted DNS |
 | `dns.google` | The same, with Secure DNS set to Google | Encrypted DNS |
 | `api.bypass.vip` | Only when you saved a bypass.vip key, turned it on, and a link could not be followed otherwise. Never in private tabs | Their paid service that follows link shorteners |
@@ -52,7 +52,10 @@ through Cloudflare WARP, through a VPN proxy, or through Tor.
   self-test checks this.
 - With Tor or a proxy, names are looked up at the far end, so your own
   DNS server never sees them. With secure DNS, they are looked up through
-  the encrypted server you picked.
+  the encrypted server you picked: Cloudflare, Quad9, Google, or a
+  DNS-over-HTTPS server of your own. A server of your own given by name
+  is first looked up once through Cloudflare's encrypted DNS, so
+  Cloudflare learns which server you use. Given by IP address, it is not.
 - WebRTC, which can reveal your real address in a browser, is switched
   off in every tab while a route that hides your address is on (WARP, a
   VPN proxy, Tor), and always in private tabs. Video calls do not work

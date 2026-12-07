@@ -110,6 +110,16 @@
       case 'plugin:event|listen': (handlers[a.event] ||= []).push(a.handler); return nextId++;
       case 'ui_ready': return { tabs: tabsView(), downloads, platform: 'windows', custom_frame: true, net, settings };
       case 'net_status': return net;
+      case 'net_set': {
+        // Like net_set in main.rs: a DNS server of your own must be https.
+        const m = { ...a.mode };
+        if (m.mode === 'secure_dns' && /:\/\//.test(m.provider) && !/^https:\/\/[^/?#]+(\/[^?#]*)?$/i.test(m.provider)) {
+          throw `'${m.provider}' must start with https://`;
+        }
+        net.mode = m;
+        net.key = m.mode;
+        return net;
+      }
       case 'prefs_set': {
         // The same checks as prefs_set in main.rs, for the search address.
         const p = { ...a.prefs };

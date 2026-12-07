@@ -635,7 +635,12 @@ function renderNet(n) {
     m.classList.toggle('on', on);
     m.querySelector('input[type=radio]').checked = on;
   });
-  if (n.mode.mode === 'secure_dns') $('dns-provider').value = n.mode.provider;
+  if (n.mode.mode === 'secure_dns') {
+    const own = /^https:\/\//i.test(n.mode.provider);
+    if (document.activeElement !== $('dns-provider')) $('dns-provider').value = own ? 'own' : n.mode.provider;
+    if (own && document.activeElement !== $('dns-own')) $('dns-own').value = n.mode.provider;
+  }
+  $('dns-own').hidden = $('dns-provider').value !== 'own';
   if (n.mode.mode === 'vpn' && document.activeElement !== $('vpn-proxy')) $('vpn-proxy').value = n.mode.proxy;
   const found = (el, addr) => { el.textContent = addr ? 'running' : 'not found'; el.classList.toggle('found', !!addr); };
   found($('tor-found'), n.tor_found);
@@ -658,7 +663,15 @@ function renderNet(n) {
 
 function chooseMode(key) {
   let mode;
-  if (key === 'secure_dns') mode = { mode: 'secure_dns', provider: $('dns-provider').value };
+  if (key === 'secure_dns') {
+    let provider = $('dns-provider').value;
+    if (provider === 'own') {
+      $('dns-own').hidden = false;
+      provider = $('dns-own').value.trim();
+      if (!provider) { $('dns-own').focus(); return; }
+    }
+    mode = { mode: 'secure_dns', provider };
+  }
   else if (key === 'vpn') {
     const proxy = $('vpn-proxy').value.trim();
     if (!proxy) { $('vpn-proxy').focus(); return; }
@@ -674,6 +687,7 @@ $('modes').addEventListener('change', (e) => {
   if (e.target.id === 'dns-provider') chooseMode('secure_dns');
 });
 $('vpn-proxy').addEventListener('keydown', (e) => { if (e.key === 'Enter') chooseMode('vpn'); });
+$('dns-own').addEventListener('keydown', (e) => { if (e.key === 'Enter') chooseMode('secure_dns'); });
 const setAds = (on) => invoke('ads_set', { on }).then(() => invoke('net_status')).then(renderNet).catch(report);
 $('block-ads').addEventListener('change', (e) => setAds(e.target.checked));
 $('filters-ads').addEventListener('change', (e) => setAds(e.target.checked));

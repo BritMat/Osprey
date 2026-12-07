@@ -286,7 +286,7 @@ body.route-down .net-status { box-shadow: var(--raise), inset 3px 0 0 var(--dang
 .mode-head em.found { color: var(--ok); }
 .mode-desc { color: var(--muted); font-size: 12px; }
 .mode .field { height: 26px; }
-.mode #vpn-proxy { width: 100%; margin-top: 4px; }
+.mode #vpn-proxy, .mode #dns-own { width: 100%; margin-top: 4px; }
 
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; padding: 10px 12px; border-radius: var(--radius); background: linear-gradient(180deg, rgba(255,255,255,.06), rgba(255,255,255,.025)); box-shadow: var(--raise); cursor: pointer; }
 .switch-row span { display: flex; align-items: center; gap: 8px; font-weight: 600; }
