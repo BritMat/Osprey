@@ -6,6 +6,20 @@ It finds the media on a page, downloads it fast over several connections, and wh
 
 The engine is a plain Rust library (`osprey-core`) with no UI, so the same code can power the command line tool today, a desktop app next, and BM Aegis later.
 
+## Principles
+
+- **Nothing about you is sent.** No telemetry, no usage counts, no crash
+  reports. A crash log stays on your computer.
+- **No accounts, no ads, no search deals, nothing to sell.** The search
+  engine is yours to pick, and nobody pays to be the default.
+- **It asks first.** yt-dlp and Deno (about 65 MB) are only downloaded
+  after you say yes. Every other address the app contacts by itself is
+  listed in Settings, About and in [docs/privacy.md](docs/privacy.md), and
+  a test fails when the code adds one that is not on the list.
+- **It says what it cannot do.** What was not tested is written down, in
+  PROGRESS.md and the release notes.
+- **Open source**, under the MIT license.
+
 ## What works now
 
 **Downloading**
@@ -22,7 +36,7 @@ The engine is a plain Rust library (`osprey-core`) with no UI, so the same code 
 - **Link bypass** follows short links and redirect pages to where they really go, and strips tracking tags from the result
 - **Filtering** blocks ads and trackers with the real uBlock Origin and EasyList filter lists, plus 1DM style rules for size, type, extension, host and keywords
 - **Text-only mode** shows any page as just its words and links. Images, GIFs, video, scripts and ads are removed
-- **Anonymity** sends everything through Tor, a proxy or a VPN proxy, with encrypted DNS (1.1.1.1, Quad9 or Google) and a generic browser identity. One switch, `--anon`, turns it all on
+- **Anonymity** sends everything through Tor, a proxy or a VPN proxy, with encrypted DNS (1.1.1.1, Quad9, Google or a DNS-over-HTTPS server of your own) and a generic browser identity. One switch, `--anon`, turns it all on
 
 **BM Osprey Browser**, a desktop browser with all of the above built in: tabs, private tabs, ad blocking, a Media panel that catches what pages play, downloads that look like the page's own player, and a choice of network routes from fast to anonymous. See [The browser](#the-browser).
 
@@ -194,12 +208,14 @@ It uses the web engine your system already has (Edge WebView2 on Windows, WebKit
 - **Tabs in the title bar** on Windows, like Chrome, with BM Osprey's own minimise, maximise and close buttons. Drag the empty part of the tab strip to move the window, double click it to maximise.
 - **Ad and tracker blocking** with the uBlock Origin and EasyList lists, in two layers: ad domains are refused before anything is sent, and ad boxes on pages are hidden (`##.adsbygoogle` style rules).
 - **Text-only view** of any page, with the Aa button.
+- **Asks sites not to sell or share your data** with Global Privacy Control, the signal some laws make sites respect (California and Colorado, for example). On by default, always on in private tabs, and can be turned off in the Network panel. On Linux and macOS only page scripts see it so far, since the request header is only added on Windows.
+- **Your choice of search engine** for words typed in the address bar or a new tab: DuckDuckGo, Startpage, Brave Search, Mojeek, or a search address of your own (Network panel). Nothing is sent while you type.
 - **Network routes**, switchable at any time without restarting:
 
 | Route | Speed | Sites see | Your ISP sees | Who must you trust |
 |---|---|---|---|---|
 | Direct | full | your IP | everything | nobody new |
-| Secure DNS (1.1.1.1, Quad9) | full | your IP | which servers you connect to, not the names you look up | the DNS provider |
+| Secure DNS (1.1.1.1, Quad9, Google, your own) | full | your IP | which servers you connect to, not the names you look up | the DNS provider |
 | Cloudflare WARP (proxy mode) | fast | a Cloudflare IP | encrypted traffic to Cloudflare | Cloudflare |
 | VPN proxy (your VPN's SOCKS5) | as fast as the VPN | the VPN's IP | encrypted traffic to the VPN | the VPN provider |
 | Tor | slow | a Tor exit IP | that you use Tor | nobody single |

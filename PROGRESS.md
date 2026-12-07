@@ -113,7 +113,13 @@ Done:
   it, and a `TaskGuard` ends every task of a dropped download. New test
   `a_paused_download_stops_in_the_background` fails on the old code.
 
-In progress next: the Ladybird write-up in ROADMAP.md and the README.
+- Ladybird write-up: ROADMAP.md has an "Ideas from Ladybird" table (what
+  Ladybird does, where BM Osprey stands, which release), and plans in
+  v0.6 (parsing in a separate helper process), v0.8 (a task manager page
+  like `about:processes`), v0.9 (autoplay per site, a history page) and
+  Later (Ladybird's engine). The README has a Principles section. The
+  1DM+ table now says up to 6 downloads at once from Settings (10 in the
+  settings file), which is what the app offers.
 
 Next: Bristo runs `python scripts\measure.py --append docs\performance.md`
 on Windows (with `pip install psutil`), and `dev page "URL" 30 0` on a VK

@@ -329,3 +329,12 @@ Out of scope: anything that removes DRM (Widevine and similar).
   delivers very large chunks (seen on a local test server). The average
   holds the limit.
 - Pop-up logins (OAuth windows) open as tabs and may not finish signing in.
+- Global Privacy Control: `navigator.globalPrivacyControl` is set on every
+  system (seen under Xvfb in a page and a frame). The `Sec-GPC: 1` header is
+  added on Windows only (`capture_win::send_gpc`, page and frame loads),
+  compiled by CI but never run. Linux and macOS send no header.
+- The search engine choice was checked in a browser with the interface
+  checks and the new tab page, not in the real app's new tab yet.
+- A DNS-over-HTTPS server of your own (`DnsMode::Own`) has never answered a
+  lookup: the cloud session cannot reach DNS servers. Try
+  `osprey privacy check --dns https://dns.quad9.net/dns-query` on Windows.
