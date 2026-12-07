@@ -141,6 +141,18 @@ Script options: `--probe-script-dir`, `--probe-answers`, `--probe-panel`,
 `--probe-link`, `--probe-extra-match`. They are described in `src/probe.rs`.
 The report then has `scripts`, `script_installs` and `panel_test`.
 
+On Linux, including a cloud session with no screen, the same probe runs
+under a virtual screen:
+
+```
+xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+  ./target/debug/bm-osprey --probe-page http://127.0.0.1:8901/page.html \
+  --probe-wait 15 --probe-out /tmp/report.json
+```
+
+with `OSPREY_HOME` set to an empty folder and `scripts/dev_server.py`
+serving a test page. A cloud session can only reach local pages.
+
 Sites Bristo uses for testing: animekhor.one and anime4i.com episode pages
 (VK, ok.ru and Dailymotion players inside frames). Ask him for current
 episode links if needed.
@@ -233,8 +245,16 @@ Out of scope: anything that removes DRM (Widevine and similar).
   worker. `WebResourceRequested` does see them, but as source kind
   "document" with no response, so finding them needs a `*` filter that
   stops every request on the window thread. Not done.
-- The Linux capture hook has never run. It needs testing, in particular
-  whether WebKitGTK gives Referer and Cookie in the request headers.
+- The Linux capture hook first ran on 7 Dec 2026, in a cloud session under
+  Xvfb with WebKitGTK 2.52 and a local test page. HLS and DASH were
+  captured with their real status and type, and listed. WebKitGTK gives
+  Referer and User-Agent in the request headers but not Cookie, even though
+  the browser sends it. The app's checks still sent the page's cookie,
+  taken from the tab's cookie store (`tab_cookies`). Not tried on a real
+  site or a real Linux desktop.
+- WebKitGTK once reported a response with status 0 before the real one,
+  for a video file. It was judged on that first view and checked with the
+  server anyway.
 - Dailymotion's first `dmxleo` request answers 204 for anyone, curl too.
   It is not the stream and it does not stop the player. The player waits
   for a click, then loads the real playlists.
