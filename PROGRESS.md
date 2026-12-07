@@ -104,6 +104,15 @@ Done:
   in ones fail the same way here). To try it on Windows:
   `osprey privacy check --dns https://dns.quad9.net/dns-query`.
 
+- Found through a CI failure: a paused multi connection download carried
+  on in the background. The app pauses by dropping the download, but its
+  connections and its once-a-second state saver were spawned tasks, which
+  do not end with it. The saver also raced the last save at the end and
+  could take its file away ("No such file or directory" in CI).
+  `direct::segmented` now stops the saver with a message and waits for
+  it, and a `TaskGuard` ends every task of a dropped download. New test
+  `a_paused_download_stops_in_the_background` fails on the old code.
+
 In progress next: the Ladybird write-up in ROADMAP.md and the README.
 
 Next: Bristo runs `python scripts\measure.py --append docs\performance.md`

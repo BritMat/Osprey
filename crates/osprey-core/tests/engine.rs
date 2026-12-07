@@ -139,6 +139,72 @@ async fn multi_connection_download_matches_source() {
     assert!(!dir.path().join("big.bin.osprey.json").exists());
 }
 
+/// Answers every request with a Range reply, sends 64 KB of it and then
+/// stalls, like a slow server.
+async fn stalling_ranges(size: u64) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{size}\r\n\
+                     Content-Length: {size}\r\nAccept-Ranges: bytes\r\n\r\n",
+                    size - 1
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&vec![7u8; 64 * 1024]).await;
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_download_stops_in_the_background() {
+    // The app pauses a download by dropping it. Its connections and its
+    // state saver must stop with it, not carry on unseen.
+    let size = 8 * 1024 * 1024;
+    let addr = stalling_ranges(size).await;
+    let url = format!("http://{addr}/slow.bin");
+    let info = osprey_core::ProbeInfo {
+        url: url.clone(),
+        final_url: url,
+        kind: osprey_core::MediaKind::Direct,
+        size: Some(size),
+        accepts_ranges: true,
+        content_type: None,
+        filename: None,
+    };
+    let client = build_client(&RequestOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("slow.bin");
+    let state = dir.path().join("slow.bin.osprey.json");
+    let opts = DirectOptions {
+        connections: 4,
+        ..Default::default()
+    };
+    let paused = tokio::time::timeout(
+        std::time::Duration::from_millis(1500),
+        direct::download(&client, &info, &dest, &opts, progress::silent()),
+    )
+    .await;
+    assert!(
+        paused.is_err(),
+        "the download should still have been running"
+    );
+    assert!(state.exists(), "the state file was written while it ran");
+    std::fs::remove_file(&state).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(
+        !state.exists(),
+        "something still saves the state of a paused download"
+    );
+}
+
 #[tokio::test]
 async fn falls_back_to_single_connection_without_ranges() {
     let data = noise(3 * 1024 * 1024, 2);
