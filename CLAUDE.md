@@ -70,6 +70,11 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
     `ui/vendor/hls.min.js` for stream previews
 - `dev.bat` the Windows dev tool, `RUN-CHECKS.bat` makes a results zip.
 - `scripts/dev_server.py` local test server with Range support.
+- `scripts/measure.py` measures downloads (next to curl, aria2, ffmpeg) and
+  the app (start time, memory with 1, 5 and 10 tabs, idle CPU) for
+  `docs/performance.md`. `OSPREY_TIMING=1` makes the app print when its
+  window is ready. Every web address on the app's command line opens in
+  its own tab.
 - `scripts/ui-preview/` runs the real interface in a browser with a fake app
   (`mock.js`) and checks it (`check.js`): screenshots, lost clicks, idle
   animations, keyboard, names, contrast. Needs Node and Playwright. Run it

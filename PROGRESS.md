@@ -55,7 +55,20 @@ Done:
   explained in the new `docs/security.md`. CI has a new "crate security
   audit" job that fails on a vulnerability.
 
-Next on this branch: the measuring script and `docs/performance.md`.
+- Measuring: `scripts/measure.py` and `docs/performance.md` with a first
+  baseline from this Linux cloud machine (release builds). `osprey get`
+  matches aria2 on a held server and beats ffmpeg 3 to 6 times on streams,
+  but takes about twice ffmpeg's CPU joining streams at full speed. Each
+  live tab adds about 60 MB, tabs from last time cost nothing while asleep.
+  The new tab page used 3.5 % CPU idle (likely the cursor, not checked).
+  Both findings are in ROADMAP v0.8. For it the app got `OSPREY_TIMING`
+  (prints when the window is ready, `ui_ready` in `main.rs`) and now opens
+  every address on its command line in its own tab.
+
+Next: Bristo runs `python scripts\measure.py --append docs\performance.md`
+on Windows (with `pip install psutil`), and `dev page "URL" 30 0` on a VK
+or ok.ru episode. Still open in v0.4: CPU with a download running and the
+panel open, and the app window items PROGRESS lists as never tried.
 
 ## New roadmap, branch `roadmap-2027` (7 Dec 2026)
 

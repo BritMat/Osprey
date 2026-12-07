@@ -84,13 +84,15 @@ Prove:
 Measure (new `docs/performance.md`, filled in by a script so it can be
 run again for every release):
 
-- [ ] Start time to a usable window, cold and warm
-- [ ] Memory with 1, 5 and 10 tabs, and with tabs asleep
-- [ ] CPU when idle, and with a download running and the panel open
-      (the check the launch plan asked for)
-- [ ] Download speed on a local test server next to curl and aria2, for
+- [x] Start time to a usable window, cold and warm
+- [x] Memory with 1, 5 and 10 tabs, and with tabs asleep
+- [ ] CPU when idle (done), and with a download running and the panel open
+      (the check the launch plan asked for, still to do)
+- [x] Download speed on a local test server next to curl and aria2, for
       a file, an HLS stream and a DASH stream
-- [ ] Size of each release download and of the installed app
+- [x] Size of each release download and of the installed app
+- [ ] The same numbers on Bristo's Windows PC (the first baseline is from
+      a Linux cloud machine)
 
 Privacy inventory (new `docs/privacy.md`):
 
@@ -272,6 +274,9 @@ Memory and start up:
 
 Downloads:
 
+- [ ] Join stream pieces with fewer copies. At full speed a stream takes
+      about twice ffmpeg's CPU (0.4 baseline: 1.07 s against 0.49 s for
+      87 MB of HLS)
 - [ ] Reuse connections to one server for stream pieces, and tune how many
       pieces run at once from the measured speed
 - [ ] Reserve the file's full size at the start and write in larger blocks
@@ -289,6 +294,8 @@ Idle:
 
 - [ ] No timers, polling or animation when nothing is happening, checked
       with the idle CPU number. 1DM+ makes the same promise on Android
+- [ ] The new tab page used 3.5 % CPU when idle in the 0.4 baseline, a
+      plain page 0.1 %. Likely its blinking cursor, not checked yet
 
 Done when start time, memory and idle CPU are lower than in 0.4, and
 download speed is at least that of aria2 on the local test server.

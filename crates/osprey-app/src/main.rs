@@ -990,8 +990,17 @@ struct Snapshot {
     settings: prefs::SettingsView,
 }
 
+/// When the process started, for `OSPREY_TIMING`.
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 #[tauri::command]
 async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
+    // scripts/measure.py reads this line to time the start up.
+    if osprey_core::env_var("TIMING").is_some() {
+        if let Some(t) = STARTED.get() {
+            eprintln!("osprey-timing ui-ready-ms={}", t.elapsed().as_millis());
+        }
+    }
     let empty = app
         .state::<AppState>()
         .tabs
@@ -1006,11 +1015,19 @@ async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
             create_tab(&app, Some(p.url.clone()), false)?;
             probe::schedule(&app);
         } else {
-            // A web address given on the command line opens in the first tab.
-            let start = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-            let restored = start.is_none() && restore_session(&app);
+            // Web addresses given on the command line each open in a tab.
+            let starts: Vec<String> = std::env::args()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .collect();
+            let restored = starts.is_empty() && restore_session(&app);
             if !restored {
-                create_tab(&app, start, false)?;
+                if starts.is_empty() {
+                    create_tab(&app, None, false)?;
+                }
+                for url in starts {
+                    create_tab(&app, Some(url), false)?;
+                }
             }
         }
     }
@@ -1971,6 +1988,7 @@ fn self_test() -> i32 {
 }
 
 fn main() {
+    STARTED.get_or_init(Instant::now);
     if std::env::args().any(|a| a == "--self-test") {
         std::process::exit(self_test());
     }
