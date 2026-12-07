@@ -29,7 +29,10 @@ next section). Settings, About shows the same list.
 | `dns.google` | The same, with Secure DNS set to Google | Encrypted DNS |
 | `api.bypass.vip` | Only when you saved a bypass.vip key, turned it on, and a link could not be followed otherwise. Never in private tabs | Their paid service that follows link shorteners |
 | `bypass.vip` | Only when you press Open in bypass.vip | Opens their page in a tab |
-| `duckduckgo.com` | Only when you type a search into the address bar | The search engine for words that are not an address |
+| `duckduckgo.com` | Only when you search from the address bar or a new tab, unless you pick another engine | The search engine for words that are not an address |
+| `www.startpage.com` | Only when you search and picked Startpage in the network panel | A search engine you can choose instead |
+| `search.brave.com` | Only when you search and picked Brave Search in the network panel | A search engine you can choose instead |
+| `www.mojeek.com` | Only when you search and picked Mojeek in the network panel | A search engine you can choose instead |
 | `check.torproject.org` | Only when you run `osprey privacy check` on the command line | Tells whether your requests come out of Tor |
 | `www.cloudflare.com` | Only when you run `osprey privacy check` on the command line | Shows the address the outside world sees |
 
@@ -55,6 +58,30 @@ through Cloudflare WARP, through a VPN proxy, or through Tor.
   VPN proxy, Tor), and always in private tabs. Video calls do not work
   then. On Windows the engine is also told never to send WebRTC traffic
   outside the proxy.
+
+## Searching
+
+Words that are not an address go to the search engine you picked in the
+network panel: DuckDuckGo unless you change it, or Startpage, Brave
+Search, Mojeek, or an address of your own with `%s` where the words go.
+Only the words you send are sent, through your route. The address bar
+sends nothing while you type, since it has no search suggestions.
+
+## Asking sites not to sell or share your data
+
+Every tab sends Global Privacy Control, the signal that asks a site not to
+sell or share what it learns about you. Some laws make sites respect it,
+for example in California and Colorado. Elsewhere a site is free to
+ignore it. You can turn it off in the network panel, and private tabs
+always send it. The older Do Not Track signal is not sent.
+
+- Page scripts see it as `navigator.globalPrivacyControl`. This is set on
+  every system.
+- The `Sec-GPC: 1` request header is added on Windows only, to page and
+  frame loads but not to every picture or script on them. It has not been
+  tried on a real Windows machine yet. On Linux and macOS BM Osprey has no
+  way into the engine's requests yet, so only the script value is set.
+- A change reaches open tabs when they are reloaded.
 
 ## What it keeps on your computer
 

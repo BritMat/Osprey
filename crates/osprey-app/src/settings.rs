@@ -150,6 +150,14 @@ pub struct AppSettings {
     pub lists_off: Vec<String>,
     /// yt-dlp and Deno: asked once, before anything is downloaded.
     pub tools: ToolsChoice,
+    /// Global Privacy Control: tell sites not to sell or share what they
+    /// learn about you. Always on in private tabs.
+    pub gpc: bool,
+    /// Search engine for words typed in the address bar: an id from
+    /// `search::ENGINES` or "custom".
+    pub search: String,
+    /// The person's own search address, with %s for the words.
+    pub search_custom: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -173,6 +181,9 @@ impl Default for AppSettings {
             cache_mb: 0,
             lists_off: Vec::new(),
             tools: ToolsChoice::Ask,
+            gpc: true,
+            search: crate::search::DEFAULT.into(),
+            search_custom: None,
         }
     }
 }

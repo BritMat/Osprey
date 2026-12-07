@@ -34,6 +34,8 @@
     <symbol id="i-max" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
     <symbol id="i-restore" viewBox="0 0 24 24"><rect x="5.5" y="8.5" width="10" height="10" rx="1.5"/><path d="M8.5 8.5V6.5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4h11l-2.5 4L17 12H6"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   </defs>
 </svg>
@@ -216,9 +218,22 @@
           <span><svg><use href="#i-shield"/></svg>Block ads and trackers</span>
           <input type="checkbox" class="sw" id="block-ads">
         </label>
+        <label class="switch-row" title="Global Privacy Control. Some laws, for example in California and Colorado, make sites respect it.">
+          <span><svg><use href="#i-flag"/></svg>Ask sites not to sell or share my data</span>
+          <input type="checkbox" class="sw" id="gpc">
+        </label>
+        <div class="switch-row search-row">
+          <label for="search-engine"><svg><use href="#i-search"/></svg>Search with</label>
+          <select class="field" id="search-engine"></select>
+        </div>
+        <div class="search-own" id="search-own" hidden>
+          <input class="field" id="search-custom" spellcheck="false" placeholder="https://example.com/search?q=%s" aria-label="Your search address, with %s where the words go">
+          <button class="btn" id="search-custom-go">Save</button>
+          <span class="fine" id="search-custom-note">Put %s where the words go.</span>
+        </div>
         <dl class="stats" id="stats"></dl>
         <button class="btn wide" id="clear-data">Clear cookies and site data</button>
-        <p class="fine">Private tabs keep nothing after they close. WebRTC, which can leak your real address, is off in private tabs and in every tab while WARP, a VPN or Tor is on. Whatever the route, it fails closed: if it is down, nothing is sent. Downloads always leave through the same route as your tabs.</p>
+        <p class="fine">Private tabs keep nothing after they close and always ask sites not to sell or share your data. WebRTC, which can leak your real address, is off in private tabs and in every tab while WARP, a VPN or Tor is on. Whatever the route, it fails closed: if it is down, nothing is sent. Downloads always leave through the same route as your tabs.</p>
       </div>
     </div>
   </section>

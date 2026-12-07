@@ -69,6 +69,13 @@
     stats: { blocked: 418, active: 6, bytes_down: 812 * 1048576, last_error: null },
     mode: { mode: 'secure_dns', provider: 'cloudflare' }, tor_found: null, warp_found: '127.0.0.1:40000',
     block_ads: true, always_private: false, download_style: 'natural', tor_circuits: 3, restore_tabs: true, speed_limit_kbps: 0,
+    gpc: true, search: 'duckduckgo', search_custom: null,
+    engines: [
+      { id: 'duckduckgo', name: 'DuckDuckGo', template: 'https://duckduckgo.com/?q=%s' },
+      { id: 'startpage', name: 'Startpage', template: 'https://www.startpage.com/sp/search?query=%s' },
+      { id: 'brave', name: 'Brave Search', template: 'https://search.brave.com/search?q=%s' },
+      { id: 'mojeek', name: 'Mojeek', template: 'https://www.mojeek.com/search?q=%s' },
+    ],
   };
   const settings = {
     version: '0.2.0', downloads_dir: 'C:\\Users\\you\\Downloads\\BM Osprey', parallel_downloads: 3, sleep_after_minutes: 20,
@@ -103,6 +110,20 @@
       case 'plugin:event|listen': (handlers[a.event] ||= []).push(a.handler); return nextId++;
       case 'ui_ready': return { tabs: tabsView(), downloads, platform: 'windows', custom_frame: true, net, settings };
       case 'net_status': return net;
+      case 'prefs_set': {
+        // The same checks as prefs_set in main.rs, for the search address.
+        const p = { ...a.prefs };
+        if (p.search_custom != null) {
+          const s = p.search_custom.trim();
+          if (s.split('%s').length !== 2) throw 'put %s once where the search words go';
+          if (!/^https?:\/\/[^/]/i.test(s)) throw 'use an http or https address';
+          if (s.includes('#')) throw 'leave out the part after #';
+          p.search_custom = s;
+          p.search = 'custom';
+        }
+        Object.assign(net, p);
+        return net;
+      }
       case 'settings_view': return settings;
       case 'scripts_view': return scripts;
       case 'tools_view': return { ytdlp: '2026.10.26', deno: 'deno 2.9.8', report: [] };

@@ -108,6 +108,41 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await f.page.close();
   }
 
+  // ---- privacy signal and search engine ----
+  {
+    const { page, errors } = await open(browser, { width: 1280, height: 800 });
+    await page.click('#route-pill');
+    await page.waitForTimeout(150);
+    const gpcOn = await page.locator('#gpc').isChecked();
+    await page.locator('#gpc').click();
+    await page.waitForTimeout(80);
+    const sentGpc = await page.evaluate(() => window.__osprey.calls.filter((c) => c.cmd === 'prefs_set').map((c) => c.args.prefs.gpc));
+    check('the privacy signal is on by default and its switch is sent', gpcOn && sentGpc.join() === 'false', { gpcOn, sentGpc });
+
+    const engines = await page.$$eval('#search-engine option', (o) => o.map((x) => x.value));
+    await page.selectOption('#search-engine', 'startpage');
+    await page.waitForTimeout(80);
+    await page.selectOption('#search-engine', 'custom');
+    await page.waitForTimeout(80);
+    const boxShown = await page.locator('#search-own').isVisible();
+    await page.fill('#search-custom', 'https://search.example/?q=');
+    await page.click('#search-custom-go');
+    await page.waitForTimeout(80);
+    const refusal = await page.locator('#search-custom-note').textContent();
+    await page.fill('#search-custom', 'https://search.example/?q=%s');
+    await page.press('#search-custom', 'Enter');
+    await page.waitForTimeout(80);
+    await page.locator('#search-own').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(out, 'network-search.png') });
+    const net = await page.evaluate(() => window.__osprey.net);
+    check('the search engine can be picked, and an own address is checked before it is kept',
+      engines.join() === 'duckduckgo,startpage,brave,mojeek,custom' && boxShown && /%s/.test(refusal) &&
+      net.search === 'custom' && net.search_custom === 'https://search.example/?q=%s' &&
+      await page.locator('#search-engine').inputValue() === 'custom' && errors.length === 0,
+      { engines, boxShown, refusal, search: net.search, custom: net.search_custom, errors });
+    await page.close();
+  }
+
   // ---- a click across an update still counts ----
   {
     const { page, errors } = await open(browser, { width: 1280, height: 800 });

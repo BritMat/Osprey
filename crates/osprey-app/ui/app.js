@@ -646,6 +646,8 @@ function renderNet(n) {
   $('filters-ads').checked = n.block_ads;
   if (document.activeElement !== $('tor-circuits')) $('tor-circuits').value = String(n.tor_circuits);
   $('restore-tabs').checked = n.restore_tabs;
+  $('gpc').checked = n.gpc;
+  renderSearch(n);
   if (document.activeElement !== $('speed-limit')) $('speed-limit').value = String(n.speed_limit_kbps);
   document.body.classList.toggle('always-private', !!n.always_private);
   $('stats').innerHTML = `
@@ -680,6 +682,45 @@ $('always-private').addEventListener('change', (e) => setPrefs({ always_private:
 $('set-style').addEventListener('change', (e) => setPrefs({ download_style: e.target.value }));
 $('tor-circuits').addEventListener('change', (e) => setPrefs({ tor_circuits: Number(e.target.value) }));
 $('restore-tabs').addEventListener('change', (e) => setPrefs({ restore_tabs: e.target.checked }));
+$('gpc').addEventListener('change', (e) => setPrefs({ gpc: e.target.checked }));
+
+// ---------- search engine ----------
+let pickingOwn = false; // "My own" picked, address not saved yet
+function renderSearch(n) {
+  const sel = $('search-engine');
+  if (!sel.options.length) {
+    sel.innerHTML = (n.engines || []).map((e) => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('') +
+      '<option value="custom">My own</option>';
+  }
+  if (document.activeElement !== sel && !pickingOwn) sel.value = n.search;
+  $('search-own').hidden = !(n.search === 'custom' || pickingOwn);
+  if (document.activeElement !== $('search-custom')) $('search-custom').value = n.search_custom || '';
+}
+function searchNote(text, bad) {
+  const note = $('search-custom-note');
+  note.textContent = text;
+  note.classList.toggle('problem', !!bad);
+}
+$('search-engine').addEventListener('change', (e) => {
+  pickingOwn = e.target.value === 'custom';
+  if (pickingOwn) {
+    $('search-own').hidden = false;
+    if (!$('search-custom').value.trim()) { $('search-custom').focus(); return; }
+    saveOwnSearch();
+    return;
+  }
+  searchNote('Put %s where the words go.');
+  setPrefs({ search: e.target.value });
+});
+function saveOwnSearch() {
+  const text = $('search-custom').value.trim();
+  if (!text) { $('search-custom').focus(); return; }
+  invoke('prefs_set', { prefs: { search_custom: text } })
+    .then((n) => { pickingOwn = false; renderNet(n); searchNote('Saved. New tabs and the address bar search with it.'); })
+    .catch((err) => searchNote(String(err), true));
+}
+$('search-custom-go').addEventListener('click', saveOwnSearch);
+$('search-custom').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveOwnSearch(); });
 $('speed-limit').addEventListener('change', (e) => setPrefs({ speed_limit_kbps: Number(e.target.value) }));
 $('clear-data').onclick = (e) => {
   const b = e.currentTarget;

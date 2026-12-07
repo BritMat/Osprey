@@ -1,6 +1,6 @@
 # Progress
 
-Last updated: 7 Dec 2026 (evening), by Claude in a cloud session (no Windows build).
+Last updated: 7 Dec 2026 (late evening), by Claude in a cloud session (no Windows build).
 
 ## v0.4 Solid ground, branch `v0.4-solid` (from 7 Dec 2026)
 
@@ -73,8 +73,27 @@ Done:
   timeline times and piece numbers, preview bandwidth) and a pad width
   that built gigabyte strings. All fixed, with a test that fails on the old
   code. A long local run (20,000 rounds on 67 inputs, 60 of them real
-  manifests) passed. In progress next: Global Privacy Control, then a
-  search engine choice and a custom secure DNS server.
+  manifests) passed.
+- Global Privacy Control, as Ladybird does it in place of Do Not Track.
+  On by default (`gpc` in `settings.rs`), always on in private tabs, with
+  a switch in the network panel's Privacy list. `scripts/gpc.js` sets
+  `navigator.globalPrivacyControl` in every frame. On Windows
+  `capture_win::send_gpc` adds `Sec-GPC: 1` to page and frame loads. A
+  change reaches open tabs on reload (`scripts.changed()`). Under Xvfb the
+  real app reported the signal from the page and from a frame, and not
+  with it off. The Linux engine sent no header, as expected. The Windows
+  header code was not compiled or run here, CI compiles it.
+- Search engine choice, as Ladybird has. `src/search.rs` holds
+  DuckDuckGo (default), Startpage, Brave Search, Mojeek and the person's
+  own address with `%s`, checked before it is kept. The address bar, the
+  new tab page (engine after the #) and the private new tab page (a plain
+  form built for the engine) all follow it. The three new hosts are in
+  `outside.rs` and `docs/privacy.md`. Unit tests, interface checks 23 of
+  23, and the new tab page checked in a browser with each engine. Not run
+  in the real app's new tab yet.
+
+In progress next: a secure DNS server of your own, then the Ladybird
+write-up in ROADMAP.md and the README.
 
 Next: Bristo runs `python scripts\measure.py --append docs\performance.md`
 on Windows (with `pip install psutil`), and `dev page "URL" 30 0` on a VK

@@ -68,8 +68,23 @@ pub const LIST: &[Outside] = &[
     },
     Outside {
         host: "duckduckgo.com",
-        when: "Only when you type a search into the address bar",
+        when: "Only when you search from the address bar or a new tab, unless you pick another engine",
         why: "The search engine for words that are not an address",
+    },
+    Outside {
+        host: "www.startpage.com",
+        when: "Only when you search and picked Startpage in the network panel",
+        why: "A search engine you can choose instead",
+    },
+    Outside {
+        host: "search.brave.com",
+        when: "Only when you search and picked Brave Search in the network panel",
+        why: "A search engine you can choose instead",
+    },
+    Outside {
+        host: "www.mojeek.com",
+        when: "Only when you search and picked Mojeek in the network panel",
+        why: "A search engine you can choose instead",
     },
     Outside {
         host: "check.torproject.org",
