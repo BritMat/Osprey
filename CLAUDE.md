@@ -123,7 +123,9 @@ for its host in `network`). A new site may need its button added to
 
 `--probe-format 1080` also previews and downloads that height from a
 yt-dlp card, the same way the panel's buttons do, and saves next to the
-report. Result is in `format_test`.
+report. With no yt-dlp card at that height it uses the first HLS or DASH
+stream the app found itself with that height (0 means its best quality).
+Result is in `format_test`. With dev.bat: `dev page "URL" 30 0`.
 
 If a build fails with "invalid metadata files" or "can't find crate", look
 for "memory allocation failed" in the output. The page file is a fixed
@@ -287,8 +289,9 @@ Out of scope: anything that removes DRM (Widevine and similar).
 - DASH has not been tried on a real VK or ok.ru page in the app. It was
   tested with streams made by ffmpeg (all three layouts, and SegmentBase
   with a `sidx` index) and with 60 sample manifests from shaka-player,
-  dash.js and yt-dlp. The preview playlists played in Chrome with the
-  bundled hls.js, but not through the app's own preview server.
+  dash.js and yt-dlp. On Linux under Xvfb, the real app found a local DASH
+  stream, previewed it in the panel through its own preview server (to
+  the end, with sound) and saved it (`--probe-format 0`).
 - DASH that is not supported: live without a SegmentTimeline, several
   periods whose tracks are whole files, and DASH-SEA (AES-128 per piece),
   which is refused as "encrypted". A nested `sidx` index is not followed,

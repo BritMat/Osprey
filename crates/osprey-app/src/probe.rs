@@ -17,7 +17,10 @@
 //!                        (default: <BM Osprey home>/probes/probe-<time>.json)
 //!   --probe-format P     after the wait, preview and download the format of
 //!                        this height from a yt-dlp card, the same way the
-//!                        panel's buttons do, into the report's folder
+//!                        panel's buttons do, into the report's folder. With
+//!                        no yt-dlp card at that height, the first HLS or DASH
+//!                        stream the app found itself with a quality of that
+//!                        height is used instead (0 means its best quality)
 //!   --probe-script-dir D install every .user.js in this folder first, and
 //!                        save downloads next to the report
 //!   --probe-answers A,B  answers to press for script questions, in order:
@@ -43,7 +46,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::capture::{Judged, Seen};
 use crate::downloads::JobState;
+use crate::media::ItemState;
 use crate::AppState;
+use osprey_core::MediaKind;
 
 pub struct ProbeCfg {
     pub url: String,
@@ -289,24 +294,12 @@ async fn test_format(app: &AppHandle, height: u32) -> FormatTest {
         Some((item, best))
     });
     let Some((item, format)) = found else {
-        out.error = Some(format!("no yt-dlp card with a {height}p format"));
-        return out;
+        return test_stream(app, tab, height, out).await;
     };
     out.format = Some(format.id.clone());
     out.joined_with = format.pairs_with.clone();
-
-    if let Some(ui) = app.get_webview("ui") {
-        let _ = ui.eval(preview_script(tab, &item.url, &format.id));
-        for _ in 0..30 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let done = PREVIEW.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if done.is_some() {
-                out.preview = done;
-                break;
-            }
-        }
-    }
-
+    let preview = preview_and_wait(app, tab, &item.url, &format.id).await;
+    out.preview = preview;
     let id = match crate::download_item(app, tab, &item.url, None, Some(&format.id)) {
         Ok(id) => id,
         Err(e) => {
@@ -314,6 +307,70 @@ async fn test_format(app: &AppHandle, height: u32) -> FormatTest {
             return out;
         }
     };
+    wait_for_download(app, id, out).await
+}
+
+/// The same test for a stream the app found itself (HLS or DASH): preview
+/// it the way its card's play button does, then save the quality of that
+/// height the way its row's button does.
+async fn test_stream(app: &AppHandle, tab: u32, height: u32, mut out: FormatTest) -> FormatTest {
+    let st = app.state::<AppState>();
+    let items = st.media.visible(tab);
+    let found = items.iter().find_map(|item| {
+        let stream = matches!(item.kind, MediaKind::Hls | MediaKind::Dash);
+        if !stream || item.state != ItemState::Ready {
+            return None;
+        }
+        let qualities = &item.info.as_ref()?.qualities;
+        let q = if height == 0 {
+            qualities.first()
+        } else {
+            qualities.iter().find(|q| q.height == Some(height))
+        }?;
+        Some((item, q))
+    });
+    let Some((item, q)) = found else {
+        out.error = Some(format!(
+            "no yt-dlp card with a {height}p format, and no HLS or DASH stream with one"
+        ));
+        return out;
+    };
+    out.format = Some(format!(
+        "{:?} stream, {}p{}",
+        item.kind,
+        q.height.unwrap_or(0),
+        q.id.as_deref()
+            .map(|t| format!(", track {t}"))
+            .unwrap_or_default()
+    ));
+    out.preview = preview_and_wait(app, tab, &item.url, "").await;
+    let id = match crate::download_item(app, tab, &item.url, q.height, q.id.as_deref()) {
+        Ok(id) => id,
+        Err(e) => {
+            out.error = Some(e);
+            return out;
+        }
+    };
+    wait_for_download(app, id, out).await
+}
+
+/// Starts a preview in the panel and waits for the player's report.
+async fn preview_and_wait(app: &AppHandle, tab: u32, url: &str, format: &str) -> Option<String> {
+    let ui = app.get_webview("ui")?;
+    let _ = ui.eval(preview_script(tab, url, format));
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let done = PREVIEW.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if done.is_some() {
+            return done;
+        }
+    }
+    Some("the preview did not report back in 30 s".into())
+}
+
+/// Waits for a download the test started and notes how it ended.
+async fn wait_for_download(app: &AppHandle, id: u32, mut out: FormatTest) -> FormatTest {
+    let st = app.state::<AppState>();
     // A big file takes a while, so this waits far longer than the page did.
     for _ in 0..1800 {
         tokio::time::sleep(Duration::from_secs(2)).await;
