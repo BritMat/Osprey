@@ -28,9 +28,20 @@ Done:
   `docs/privacy.md` names them all. `docs/privacy.md` is new. Settings,
   About shows the list (interface checks 18 of 18, with a screenshot).
 
-Next on this branch, in order: ask before the first tools download and
-show its progress, keep half-fetched stream pieces on pause, a crate
-security audit in CI, the measuring script and `docs/performance.md`.
+- yt-dlp and Deno are only downloaded after a yes. `ToolsChoice` (ask,
+  yes, no) in `settings.rs`, anyone who already has the tools counts as
+  yes. `media::keep_tools` waits on a `Notify` instead of downloading,
+  `media::fetch_tools` reports progress (`tools::refresh_with`), and the
+  Media panel shows a notice that asks and then shows the progress.
+  Settings, About has a switch. Interface checks 21 of 21. Under Xvfb a
+  fresh start ran 15 s and made no tools folder. The yes path against
+  GitHub was not run here.
+- The `DownloadStyle` comments said two and six connections, the code and
+  its tests use four and eight. Comments fixed.
+
+Next on this branch, in order: keep half-fetched stream pieces on pause
+(`hls/` piece downloader), a crate security audit in CI, the measuring
+script and `docs/performance.md`.
 
 ## New roadmap, branch `roadmap-2027` (7 Dec 2026)
 

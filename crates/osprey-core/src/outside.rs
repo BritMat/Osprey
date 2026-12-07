@@ -18,7 +18,7 @@ pub struct Outside {
 pub const LIST: &[Outside] = &[
     Outside {
         host: "github.com",
-        when: "On first start, then at most once a day",
+        when: "Only after you say yes to yt-dlp and Deno (the Media panel asks once), then at most once a day",
         why: "Gets yt-dlp and Deno, and later their new versions. The download itself comes from GitHub's file server",
     },
     Outside {

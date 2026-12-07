@@ -104,8 +104,8 @@ Privacy inventory (new `docs/privacy.md`):
 
 Fix:
 
-- [ ] Ask before the first tools download (about 65 MB) and show its
-      progress. Today it starts at first run with nothing on screen
+- [x] Ask before the first tools download (about 65 MB) and show its
+      progress
 - [ ] Keep half-fetched stream pieces on pause, so they are not fetched
       again
 - [ ] `cargo deny` or `cargo audit` in CI, so a crate with a known security

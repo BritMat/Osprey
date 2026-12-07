@@ -920,10 +920,61 @@ $('themes').addEventListener('click', (e) => {
 $('set-calm').addEventListener('change', (e) => change({ reduce_effects: e.target.checked }));
 
 function renderTools(v) {
-  $('tool-ytdlp').textContent = v.ytdlp ? 'Version ' + v.ytdlp : 'Not installed yet. BM Osprey downloads it on its own.';
-  $('tool-deno').textContent = v.deno ? v.deno : 'Not installed yet. yt-dlp needs it for some sites.';
+  $('tool-ytdlp').textContent = v.ytdlp ? 'Version ' + v.ytdlp : 'Not installed.';
+  $('tool-deno').textContent = v.deno ? v.deno : 'Not installed. yt-dlp needs it for YouTube.';
   if (v.report.length) $('tool-report').textContent = v.report.join('. ');
 }
+
+// yt-dlp and Deno are only downloaded after a yes, from this notice or
+// from the switch in Settings, About.
+state.tools = null;
+const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0);
+function fetchingText(f) {
+  const name = f.tool.replace(/\.exe$/, '');
+  return f.total ? `Getting ${name}: ${mb(f.got)} of ${mb(f.total)} MB` : `Getting ${name}: ${mb(f.got)} MB`;
+}
+function renderToolsState(s) {
+  state.tools = s;
+  const note = $('tools-note');
+  let h = '';
+  if (s.fetching) {
+    const f = s.fetching;
+    const p = f.total ? Math.min(100, (f.got / f.total) * 100) : 0;
+    h = `<strong>${esc(fetchingText(f))}</strong><p>It goes through your route. The Media panel keeps working meanwhile.</p>
+      <div class="barx running" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p)}"><i style="--p:${p.toFixed(1)}%"></i></div>`;
+  } else if (s.choice === 'ask') {
+    h = `<strong>Find videos on more sites?</strong>
+      <p>yt-dlp knows more than a thousand sites, and Deno is what it needs for YouTube. Getting them is a one-time download of about 65 MB from GitHub, through your route, then a check once a day. Until then BM Osprey finds media with its own capture.</p>
+      <div class="acts"><button class="btn primary" data-tools="yes">Get them</button><button class="btn" data-tools="no">Not now</button></div>`;
+  } else if (s.choice === 'yes' && s.error && !s.installed) {
+    h = `<strong>Could not get yt-dlp and Deno</strong><p>${esc(s.error)}</p>
+      <div class="acts"><button class="btn" data-tools="retry">Try again</button></div>`;
+  }
+  setHTML(note, h);
+  note.hidden = !h;
+  $('set-tools').checked = s.choice === 'yes';
+  $('tools-choice').textContent = s.choice === 'yes'
+    ? 'Kept up to date, checked once a day, through your route.'
+    : s.choice === 'no'
+      ? 'Off. Nothing is downloaded, and the Media panel uses BM Osprey\'s own capture.'
+      : 'Not asked yet. Nothing is downloaded until you turn this on.';
+  if (s.fetching) $('tool-report').textContent = fetchingText(s.fetching);
+  else if (s.error) $('tool-report').textContent = s.error;
+}
+$('tools-note').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tools]');
+  if (!b) return;
+  b.disabled = true;
+  if (b.dataset.tools === 'retry') invoke('tools_update').catch(report);
+  else invoke('tools_choose', { yes: b.dataset.tools === 'yes' }).then(renderToolsState).catch(report);
+});
+$('set-tools').addEventListener('change', (e) => invoke('tools_choose', { yes: e.target.checked }).then(renderToolsState).catch(report));
+listen('tools', (s) => {
+  const was = state.tools;
+  renderToolsState(s);
+  if (was && was.fetching && !s.fetching) loadTools();
+});
+invoke('tools_status').then(renderToolsState).catch(() => {});
 function loadTools() { invoke('tools_view').then(renderTools).catch(report); }
 $('tools-update').onclick = (e) => {
   const b = e.currentTarget;

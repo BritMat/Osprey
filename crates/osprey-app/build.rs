@@ -38,6 +38,8 @@ const COMMANDS: &[&str] = &[
     "filters_rules_set",
     "tools_view",
     "tools_update",
+    "tools_status",
+    "tools_choose",
     "cache_clear",
     "probe_preview",
     "gm_call",

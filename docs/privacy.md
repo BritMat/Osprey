@@ -19,7 +19,7 @@ next section). Settings, About shows the same list.
 
 | Address | When | Why |
 |---|---|---|
-| `github.com` | On first start, then at most once a day | Gets yt-dlp and Deno, and later their new versions. The download itself comes from GitHub's file server |
+| `github.com` | Only after you say yes to yt-dlp and Deno (the Media panel asks once), then at most once a day | Gets yt-dlp and Deno, and later their new versions. The download itself comes from GitHub's file server |
 | `easylist.to` | When you press Update now under Ad and content filters | EasyList and EasyPrivacy, the ad and tracker lists |
 | `raw.githubusercontent.com` | The same | Spare copies of the filter lists, if the main address fails |
 | `ublockorigin.github.io` | The same | uBlock Origin's own filter lists |

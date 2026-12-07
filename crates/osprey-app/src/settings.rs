@@ -85,12 +85,24 @@ impl NetMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadStyle {
-    /// Like the page's own player: two connections at a time with small
+    /// Like the page's own player: four connections at a time with small
     /// random pauses. Hardest for a site to tell apart from watching.
     #[default]
     Natural,
-    /// Six connections, no pauses. Much faster, and easier to spot.
+    /// Eight connections (more over Tor, two per circuit), no pauses.
+    /// Much faster, and easier to spot.
     Fast,
+}
+
+/// Whether BM Osprey may download yt-dlp and Deno and keep them current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolsChoice {
+    /// Not asked yet. Nothing is downloaded until the person answers.
+    #[default]
+    Ask,
+    Yes,
+    No,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +148,8 @@ pub struct AppSettings {
     pub cache_mb: u32,
     /// Ids of filter lists that are switched off.
     pub lists_off: Vec<String>,
+    /// yt-dlp and Deno: asked once, before anything is downloaded.
+    pub tools: ToolsChoice,
 }
 
 impl Default for AppSettings {
@@ -158,6 +172,7 @@ impl Default for AppSettings {
             hardware_acceleration: true,
             cache_mb: 0,
             lists_off: Vec::new(),
+            tools: ToolsChoice::Ask,
         }
     }
 }

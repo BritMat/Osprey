@@ -47,7 +47,7 @@ use tauri::{
 };
 
 use downloads::{BrowserIdentity, DownloadRequest};
-use settings::{AppSettings, DownloadStyle, NetMode};
+use settings::{AppSettings, DownloadStyle, NetMode, ToolsChoice};
 
 /// Tab strip (40) + toolbar (46).
 const TOP_HEIGHT: f64 = 86.0;
@@ -114,6 +114,8 @@ struct AppState {
     shortcut_times: Mutex<Vec<Instant>>,
     /// The last session saved, to write only when it changes.
     saved_session: Mutex<String>,
+    /// yt-dlp and Deno: the answer, progress and the loop's wake up.
+    tools: media::ToolsState,
 }
 
 type Res<T> = Result<T, String>;
@@ -1994,7 +1996,12 @@ fn main() {
             });
         })
         .setup(move |app| {
-            let settings = AppSettings::load(&home);
+            let mut settings = AppSettings::load(&home);
+            // Someone who already has the tools got them before BM Osprey
+            // asked, so they are kept current as before.
+            if settings.tools == ToolsChoice::Ask && osprey_core::tools::installed(&home) {
+                settings.tools = ToolsChoice::Yes;
+            }
             let builtin = Arc::new(Filters::builtin());
             let tor = tauri::async_runtime::block_on(osprey_core::privacy::find_tor(None)).ok();
             let upstream = settings
@@ -2031,6 +2038,7 @@ fn main() {
                 tor_addr: Mutex::new(tor),
                 shortcut_times: Mutex::new(Vec::new()),
                 saved_session: Mutex::new(String::new()),
+                tools: media::ToolsState::default(),
             });
 
             tauri::async_runtime::spawn(media::keep_tools(app.handle().clone()));
@@ -2112,6 +2120,8 @@ fn main() {
             prefs::filters_rules_set,
             prefs::tools_view,
             prefs::tools_update,
+            prefs::tools_status,
+            prefs::tools_choose,
             prefs::cache_clear,
             clear_browsing_data,
             media::media_found,

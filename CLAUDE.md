@@ -37,8 +37,10 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
   closed), `filter.rs` (uBlock/EasyList via the adblock crate),
   `bypass.rs` (link shorteners), `textmode.rs`, `ffmpeg.rs`, `ytdlp.rs`
   (asks yt-dlp what a page has, try it with `osprey formats URL`), `tools.rs`
-  (downloads yt-dlp and Deno into `<BM Osprey home>/tools` on first run and
-  updates them, try it with `osprey tools`), `userscript.rs` (reads a
+  (downloads yt-dlp and Deno into `<BM Osprey home>/tools` and updates
+  them, try it with `osprey tools`. The app only does so after the person
+  says yes in the Media panel or Settings, About), `outside.rs` (every
+  outside address the app contacts by itself, kept honest by a test), `userscript.rs` (reads a
   `.user.js` header, match rules, the store of scripts, `@require` files
   and saved values).
 - `crates/osprey-cli` the `osprey` command line.
@@ -305,8 +307,12 @@ Out of scope: anything that removes DRM (Widevine and similar).
 - Preview of a video only row plays its audio only when both are HLS. A
   pair of plain files (YouTube style) previews with no sound. The download
   is joined either way.
-- First run downloads about 65 MB (about 120 MB on disk) with nothing
-  shown in the interface. Until it finishes, the panel uses own capture.
+- The tools download (about 65 MB, about 120 MB on disk) waits for a yes
+  in the Media panel or Settings, About, and shows its progress. People
+  who already had the tools are counted as yes. Under Xvfb a fresh start
+  ran 15 s and downloaded nothing. The yes path was not run against
+  GitHub here, only with a local test server in `tools.rs` tests and the
+  interface checks.
 - The tool downloads check the published SHA-256. That catches a damaged
   download, not a hacked release, since the sum comes from the same place.
 - Pausing a stream keeps finished pieces only, partly fetched pieces are

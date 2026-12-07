@@ -27,7 +27,7 @@ async function open(browser, size, opts = {}) {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.addInitScript(mock);
-  await page.goto(ui);
+  await page.goto(ui + (opts.query || ''));
   await page.waitForTimeout(150);
   return { page, errors };
 }
@@ -78,6 +78,34 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     const outside = await page.$$eval('#outside-list .opt strong', (n) => n.map((x) => x.textContent));
     check('About lists every address the app contacts by itself', outside.length === 3 && outside[0] === 'github.com', outside);
     await page.close();
+  }
+
+  // ---- yt-dlp and Deno: asked first, progress shown ----
+  {
+    const plain = await open(browser, { width: 1280, height: 800 });
+    await plain.page.click('#media-btn');
+    await plain.page.waitForTimeout(150);
+    check('no tools notice once the tools are in', await plain.page.locator('#tools-note').isHidden());
+    await plain.page.close();
+
+    const { page, errors } = await open(browser, { width: 1280, height: 800 }, { query: '?tools=ask' });
+    await page.click('#media-btn');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(out, 'media-tools-ask.png') });
+    const asked = await page.locator('#tools-note [data-tools]').count();
+    await page.click('#tools-note [data-tools="yes"]');
+    await page.waitForTimeout(100);
+    const answer = await page.evaluate(() => window.__osprey.calls.filter((c) => c.cmd === 'tools_choose').map((c) => c.args.yes));
+    check('the Media panel asks before getting the tools, and Get them says yes', asked === 2 && answer.join() === 'true' && await page.locator('#tools-note').isHidden(), { asked, answer });
+    await page.close();
+
+    const f = await open(browser, { width: 1280, height: 800 }, { query: '?tools=fetching' });
+    await f.page.click('#media-btn');
+    await f.page.waitForTimeout(150);
+    await f.page.screenshot({ path: path.join(out, 'media-tools-fetching.png') });
+    const text = await f.page.locator('#tools-note strong').textContent();
+    check('a tools download shows its progress', text === 'Getting yt-dlp: 12 of 34 MB' && errors.length === 0, { text, errors });
+    await f.page.close();
   }
 
   // ---- a click across an update still counts ----

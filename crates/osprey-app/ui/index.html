@@ -92,6 +92,7 @@
       <video id="preview-video" controls playsinline></video>
       <div class="preview-bar"><span id="preview-title"></span><button class="chip" id="preview-close">Close</button></div>
     </div>
+    <div class="tools-note" id="tools-note" hidden></div>
     <p class="panel-intro" id="media-intro"></p>
     <div id="media-groups"></div>
   </section>
@@ -316,9 +317,10 @@
       <h3>About</h3>
       <p>BM Osprey <span id="about-version"></span>. Finds the media a page plays and saves it.</p>
       <div class="box">
+        <div class="opt"><div><strong>Use yt-dlp and Deno</strong><small id="tools-choice">Checking</small></div><input type="checkbox" class="sw" id="set-tools" aria-label="Use yt-dlp and Deno"></div>
         <div class="opt"><div><strong>yt-dlp</strong><small id="tool-ytdlp">Checking</small></div></div>
         <div class="opt"><div><strong>Deno</strong><small id="tool-deno">Checking</small></div></div>
-        <div class="opt"><div><small id="tool-report">BM Osprey keeps both up to date by itself, once a day.</small></div><button class="btn" id="tools-update">Update now</button></div>
+        <div class="opt"><div><small id="tool-report"></small></div><button class="btn" id="tools-update">Update now</button></div>
       </div>
       <h3 class="small">What BM Osprey contacts by itself</h3>
       <p>Pages you open and files you save are yours. These are the only other addresses, and each goes through the route you chose.</p>

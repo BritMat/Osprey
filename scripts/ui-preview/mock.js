@@ -76,11 +76,15 @@
     lists: [{ id: 'easylist', name: 'EasyList', have: true, saved: now - 86400, on: true }, { id: 'easyprivacy', name: 'EasyPrivacy', have: true, saved: now - 86400, on: true }, { id: 'ubo', name: 'uBlock filters', have: false, saved: null, on: false }],
     custom_rules: '! My rules\n||ads.example^', theme: 'sea', reduce_effects: false,
     outside: [
-      { host: 'github.com', when: 'On first start, then at most once a day', why: 'Gets yt-dlp and Deno, and later their new versions' },
+      { host: 'github.com', when: 'Only after you say yes to yt-dlp and Deno (the Media panel asks once), then at most once a day', why: 'Gets yt-dlp and Deno, and later their new versions' },
       { host: 'easylist.to', when: 'When you press Update now under Ad and content filters', why: 'EasyList and EasyPrivacy, the ad and tracker lists' },
       { host: 'duckduckgo.com', when: 'Only when you type a search into the address bar', why: 'The search engine for words that are not an address' },
     ],
   };
+  // Answered and installed, so the Media panel shows no notice by default.
+  // ?tools=ask or ?tools=fetching shows the other states.
+  const toolsMode = new URLSearchParams(location.search).get('tools');
+  const tools = { choice: toolsMode ? (toolsMode === 'fetching' ? 'yes' : toolsMode) : 'yes', installed: !toolsMode, fetching: toolsMode === 'fetching' ? { tool: 'yt-dlp.exe', got: 12 * 1048576, total: 34 * 1048576 } : null, error: null };
   const scripts = {
     tab: 1, private: false, stale: false, asks: [], menus: [{ id: 'm1', instance: 'i1', name: 'X downloader', caption: 'Download all media' }],
     ran: [{ id: 's1', name: 'Bypass Link Redirects', error: null }],
@@ -102,6 +106,9 @@
       case 'settings_view': return settings;
       case 'scripts_view': return scripts;
       case 'tools_view': return { ytdlp: '2026.10.26', deno: 'deno 2.9.8', report: [] };
+      case 'tools_status': return tools;
+      case 'tools_choose': tools.choice = a.yes ? 'yes' : 'no'; return tools;
+      case 'tools_update': tools.choice = 'yes'; return { ytdlp: '2026.10.26', deno: 'deno 2.9.8', report: [] };
       case 'media_thumb': return a.url === 'thumb-1' ? thumb('#24508f', '#3a1c4d') : thumb('#0f6b5d', '#0b1730');
       case 'media_preview': return Promise.reject(new Error('Preview is not available in the mock'));
       case 'media_download': {
