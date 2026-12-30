@@ -201,7 +201,9 @@ It uses the web engine your system already has (Edge WebView2 on Windows, WebKit
 - **Tabs and private tabs.** A private tab keeps no cookies, history or site data after it closes, and has WebRTC, camera and microphone switched off. **Private mode** (Network panel) makes every new tab private.
 - **Media panel, checked like 1DM.** Pages and the frames their players live in report what they load. Each candidate is then checked with the server, through your route and with the tab's cookies, so only real media is listed. Error pages, template links, images and tiny ad clips are dropped. Streams show every quality with its resolution, bitrate and estimated size, so you pick the one you want. Files show their real size, and MP4s their resolution and length.
 - **Preview before you download**, like 1DM. Every item in the Media panel has a Preview button that plays it in the panel, streams included, using the tab's cookies and route.
-- **A download manager that keeps going.** Pause, resume and retry. A dropped connection is retried by itself (twice, with a growing wait). If a handful of stream pieces are gone from the server, the video is still joined with short gaps instead of failing, as 1DM's "merge with missing parts" does. If ffmpeg cannot make an MP4, the raw stream is kept rather than lost. Speed and time left are shown in bytes for streams too.
+- **A download manager that keeps going.** Pause, resume and retry, one at a time or all together. The list is still there after a restart or a crash, and what was running comes back paused, ready to carry on with the parts it has. A dropped connection is retried by itself, up to six times with a growing wait, and every new byte gives the tries back. A half file is only finished with bytes of the same file, and the finished name only appears when it is complete. If a handful of stream pieces are gone from the server, the video is still joined with short gaps instead of failing, as 1DM's "merge with missing parts" does. If ffmpeg cannot make an MP4, the raw stream is kept rather than lost. Speed and time left are shown in bytes for streams too.
+- **A page for downloads** with a map of which parts have arrived, the speed over time, filters, order and search. The side panel keeps the short version next to the page.
+- **Quick bar.** Ctrl+K turns the address bar into a finder for your tabs, your downloads and everything the app can do.
 - **Speed limit** for downloads (Network panel), shared by every download and changeable while they run.
 - **Reopens your tabs** next time you start it. Private tabs are never saved. Can be turned off in the Network panel.
 - **Pop-up blocker.** A new window opens as a tab only when you clicked a link that opens one, or it stays on the same site. Blank and ad pop-ups are blocked, and the title bar offers to open one if you wanted it.
@@ -254,6 +256,7 @@ crates/
   osprey-core/          the engine (library)
     src/probe.rs       asks the server what a URL is
     src/direct.rs      multi connection downloads with resume
+    src/names.rs       keeps two downloads from writing to one file
     src/hls/           playlist parser and segment downloader
     src/ffmpeg.rs      merge, remux and convert
     src/detect.rs      media sniffing
@@ -267,7 +270,10 @@ crates/
   osprey-cli/           the osprey command
   osprey-app/           the browser (Tauri v2)
     src/main.rs        tabs, panels, text view, page events
-    src/downloads.rs   download queue that copies the tab's identity
+    src/downloads.rs   the download queue: pause, resume, retry, speed
+    src/player.rs      makes a download look like the tab it came from
+    src/dlstore.rs     the list of downloads, kept between runs
+    src/partmap.rs     which parts of a download have arrived
     src/settings.rs    routes, private mode, download style
     scripts/           sniffer, WebRTC guard and private tab scripts
     ui/                the browser's own interface (plain HTML, CSS, JS)

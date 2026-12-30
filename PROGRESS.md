@@ -42,8 +42,44 @@ Done:
 - `downloads.rs` is split: `player.rs` (what a request looks like),
   `dlstore.rs` (the saved list), `partmap.rs` (which parts have arrived).
 
-In progress next: the new interface (`crates/osprey-app/ui/`): a downloads
-page with the part map, pause all, and a command palette.
+- The new interface (`crates/osprey-app/ui/`), with the four themes kept:
+  - A downloads page (`downloads.js`): the part map, speed over time,
+    details, filters, order, search, Pause all, Resume all, Clear
+    finished. The side panel keeps the short list.
+  - The quick bar on Ctrl+K (`quick.js`). A page is its own web view, so
+    nothing can float over it. The page moves down while the bar is open.
+  - The address bar shows the site first and marks plain http.
+  - A new tab page drawn in code, one scene for each theme and one for
+    private tabs. Nothing on it moves.
+  - `app.js` is split into `base.js`, `downloads.js`, `quick.js`, `app.js`.
+  - Accessibility: axe finds nothing on 9 screens in 4 themes. It is part
+    of `check.js` now and runs in CI. No screen reader was tried.
+- Tried in the real app on Linux under Xvfb, with local test files:
+  - A 108.6 MB file, killed with `kill -9` at about 25%, resumed, closed
+    at 38%, opened again and finished. Byte for byte the same file, and
+    the last run asked for exactly the missing bytes.
+  - An encrypted 3 minute HLS stream in 45 pieces with separate sound,
+    killed at 12 pieces. After the restart nothing was asked for until
+    Resume, for more than a minute. Then only the 33 missing pieces, four
+    of them from the middle on. Every frame is the same as in the stream.
+  - Cancel keeps the pieces, taking it off the list deletes them. A second
+    copy of the same name became `(1)`.
+- Faults only the real app showed, all fixed:
+  - No shortcut worked on the private start page. Tauri takes no calls
+    from a data: page (`start_page_shortcut` in `main.rs`).
+  - The Media panel kept media from the page before, after a typed address
+    and after leaving a page that was still loading. Both are as old as
+    the app (`on_page_load`, `MediaState::new_page`).
+  - The words on the new tab page met the horizon with the quick bar open.
+  - The part map showed full cells as half empty, and after a kill the
+    list remembered 0%.
+
+Not tried: anything on Windows or macOS (CI compiles and tests both), a
+real site, DASH over a restart in the app (only in tests), a screen reader.
+
+Next: Bristo looks at it on Windows from a fresh clone, then PR #3, #4 and
+this one get merged in that order. After that ROADMAP v0.5: parts that
+split again, and connections as a number.
 
 ## v0.4 Solid ground, branch `v0.4-solid` (from 7 Dec 2026)
 

@@ -1,6 +1,35 @@
 # Changes
 
-## Unreleased (v0.4, in progress)
+## Unreleased
+
+### Downloads you can trust, and a new interface
+
+- The list of downloads is kept when you close the app. What was still
+  running comes back paused, and Resume carries on with the parts already
+  there. Private downloads are never written down, and the list holds no
+  cookies. Settings, Downloads has a switch for it.
+- Two downloads with the same name can no longer write into one file, and
+  a half file is only finished with bytes of the same file.
+- A file that arrives cut short is no longer passed off as whole, and the
+  finished name only appears when the file is complete.
+- Six tries instead of two when a connection drops, up to a minute apart.
+  Every new byte gives the tries back.
+- A page for downloads: a map of which parts have arrived, the speed over
+  time, details, filters, order and search, and Pause all, Resume all and
+  Clear finished. It works with the keyboard alone.
+- Ctrl+K opens a quick bar in the address bar. It finds your tabs,
+  downloads and the app's actions as you type.
+- The address bar shows the site's name first and marks plain http as not
+  secure.
+- A new tab page with an evening sea, one for each theme and a night one
+  for private tabs. Nothing on it moves.
+- Every control has a name for screen readers, and every theme has
+  readable contrast on the screens that were checked.
+- The Media panel no longer lists media from the page before. It did when
+  you typed an address, and when you left a page that was still loading.
+- VPN proxy passwords with `+` or `&` in them work.
+
+### Solid ground
 
 - yt-dlp and Deno are only downloaded after you say yes. The Media panel
   asks once and then shows the download's progress, and Settings, About
