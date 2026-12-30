@@ -26,7 +26,7 @@ use osprey_core::ytdlp::{self, Extracted, Outcome};
 use osprey_core::{tools, Privacy, RequestOptions, Route, SeparateAudio};
 
 use crate::capture::{self, Judged, Seen};
-use crate::downloads::{self, BrowserIdentity, DownloadRequest};
+use crate::player::{self, BrowserIdentity, DownloadRequest};
 use crate::probe;
 use crate::settings::ToolsChoice;
 use crate::{emit_tabs, emit_ui, id_of, label_of, AppState};
@@ -946,8 +946,8 @@ fn spawn_check(app: AppHandle, tab: u32, url: String, page: String, sent: Vec<(S
             track: None,
             ext: None,
         };
-        let cookies = downloads::cookies_for(&app, &req).await;
-        let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
+        let cookies = player::cookies_for(&app, &req).await;
+        let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
         let verdict = match osprey_core::build_client(&opts) {
             Ok(client) => {
                 match tokio::time::timeout(CHECK_TIMEOUT, inspect::inspect(&client, &url)).await {

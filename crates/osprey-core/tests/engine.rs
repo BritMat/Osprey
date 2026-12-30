@@ -178,6 +178,8 @@ async fn a_paused_download_stops_in_the_background() {
         accepts_ranges: true,
         content_type: None,
         filename: None,
+        etag: None,
+        modified: None,
     };
     let client = build_client(&RequestOptions::default()).unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -267,8 +269,8 @@ async fn resumes_a_partial_multi_connection_download() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen2 = seen.clone();
     let progress: osprey_core::ProgressFn = Arc::new(move |e| {
-        if let osprey_core::Progress::Advance(n) = e {
-            seen2.lock().unwrap().push(n);
+        if let osprey_core::Progress::Have { at, n } = e {
+            seen2.lock().unwrap().push((at, n));
         }
     });
     direct::download(&client, &info, &dest, &DirectOptions::default(), progress)
@@ -276,8 +278,8 @@ async fn resumes_a_partial_multi_connection_download() {
         .unwrap();
 
     assert_eq!(std::fs::read(&dest).unwrap(), data);
-    // The first Advance reports what was already on disk.
-    assert_eq!(seen.lock().unwrap()[0], 1500);
+    // What was already on disk is told apart from new work, and where it is.
+    assert_eq!(*seen.lock().unwrap(), [(0, 1000), (half, 500)]);
 }
 
 fn encrypt(plain: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {

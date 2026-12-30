@@ -1109,8 +1109,10 @@ fn progress_printer() -> ProgressFn {
                 diag::line(&format!("stage {label} (total {total:?})"))
             }
             Progress::Status(msg) => diag::line(msg),
+            Progress::Joining => diag::line("joining the pieces with ffmpeg"),
             Progress::Finish => diag::line("stage finished"),
-            Progress::Advance(_) | Progress::Bytes(_) => {}
+            Progress::Place { file, .. } => diag::line(&format!("saving as {}", file.display())),
+            Progress::Have { .. } | Progress::Advance { .. } | Progress::Bytes(_) => {}
         }
         let mut slot = bar.lock().expect("progress lock");
         match event {
@@ -1138,13 +1140,22 @@ fn progress_printer() -> ProgressFn {
                 pb.enable_steady_tick(Duration::from_millis(200));
                 *slot = Some(pb);
             }
-            Progress::Advance(n) => {
+            Progress::Place { .. } => {}
+            Progress::Have { n, .. } => {
+                if let Some(pb) = slot.as_ref() {
+                    // Not done now, so it must not count as speed.
+                    pb.inc(n);
+                    pb.reset_eta();
+                }
+            }
+            Progress::Advance { n, .. } => {
                 if let Some(pb) = slot.as_ref() {
                     pb.inc(n);
                 }
             }
             // Stream bars count pieces. Bytes are only for the browser's panel.
             Progress::Bytes(_) => {}
+            Progress::Joining => eprintln!("  joining the pieces with ffmpeg"),
             Progress::Status(msg) => match slot.as_ref() {
                 Some(pb) => pb.println(format!("  {msg}")),
                 None => eprintln!("  {msg}"),

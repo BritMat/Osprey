@@ -18,11 +18,14 @@ mod capture;
 mod capture_linux;
 #[cfg(windows)]
 mod capture_win;
+mod dlstore;
 mod downloads;
 mod extensions;
 #[cfg(target_os = "linux")]
 mod linux_layout;
 mod media;
+mod partmap;
+mod player;
 mod prefs;
 mod preview;
 mod probe;
@@ -43,11 +46,11 @@ use serde::{Deserialize, Serialize};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{
-    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Url, Webview,
+    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, RunEvent, Url, Webview,
     WebviewUrl, WindowEvent,
 };
 
-use downloads::{BrowserIdentity, DownloadRequest};
+use player::{BrowserIdentity, DownloadRequest};
 use settings::{AppSettings, DownloadStyle, NetMode, ToolsChoice};
 
 /// Tab strip (40) + toolbar (46).
@@ -946,26 +949,43 @@ fn start_download(
         track: target.track,
         ext: target.ext,
     };
-    let (out, how) = {
-        let s = st.settings.lock().expect("settings");
-        let circuits = if s.net == NetMode::Tor {
-            s.tor_circuits
-        } else {
-            0
-        };
-        (
-            probe::download_dir().unwrap_or_else(|| s.downloads_dir()),
-            downloads::How {
-                style: s.download_style,
-                circuits,
-            },
-        )
-    };
-    let id = st
-        .downloads
-        .start(app.clone(), req, st.gateway.proxy_url(), out, how);
+    let out = probe::download_dir()
+        .unwrap_or_else(|| st.settings.lock().expect("settings").downloads_dir());
+    let id = st.downloads.start(app.clone(), req, out);
     emit_ui(app, "downloads", st.downloads.snapshot());
     id
+}
+
+/// How a download that starts or carries on now reaches the internet.
+fn download_setup(app: &AppHandle) -> (String, player::How) {
+    let st = app.state::<AppState>();
+    let s = st.settings.lock().expect("settings");
+    let circuits = if s.net == NetMode::Tor {
+        s.tor_circuits
+    } else {
+        0
+    };
+    (
+        st.gateway.proxy_url(),
+        player::How {
+            style: s.download_style,
+            circuits,
+        },
+    )
+}
+
+/// An awake tab that is not private. Those share one cookie store.
+fn any_normal_tab(app: &AppHandle) -> Option<Webview> {
+    let ids: Vec<u32> = {
+        let st = app.state::<AppState>();
+        let tabs = st.tabs.lock().expect("tabs");
+        tabs.order
+            .iter()
+            .filter(|id| tabs.map.get(id).is_some_and(|t| !t.private))
+            .copied()
+            .collect()
+    };
+    ids.into_iter().find_map(|id| tab_webview(app, id))
 }
 
 // ---------------------------------------------------------------------
@@ -1615,7 +1635,7 @@ async fn media_preview(
         .get(&tab)
         .cloned()
         .unwrap_or_default();
-    let req = downloads::DownloadRequest {
+    let req = DownloadRequest {
         url: target.url.clone(),
         kind: target.kind,
         page: item.page.clone(),
@@ -1631,8 +1651,8 @@ async fn media_preview(
         track: None,
         ext: None,
     };
-    let cookies = downloads::cookies_for(&app, &req).await;
-    let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = player::cookies_for(&app, &req).await;
+    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     // DASH plays through HLS playlists made from its manifest.
     if target.kind == MediaKind::Dash {
@@ -1695,7 +1715,7 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         .get(&tab)
         .cloned()
         .unwrap_or_default();
-    let req = downloads::DownloadRequest {
+    let req = DownloadRequest {
         url: url.clone(),
         kind: MediaKind::Direct,
         page,
@@ -1711,8 +1731,8 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         track: None,
         ext: None,
     };
-    let cookies = downloads::cookies_for(&app, &req).await;
-    let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = player::cookies_for(&app, &req).await;
+    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     Ok(st.preview.open_image(client, &url))
 }
@@ -1736,9 +1756,51 @@ async fn download_pause(app: AppHandle, id: u32) -> Res<()> {
 #[tauri::command]
 async fn download_resume(app: AppHandle, id: u32) -> Res<()> {
     let st = app.state::<AppState>();
-    st.downloads.resume(app.clone(), id)?;
+    st.downloads.resume(&app, id)?;
     emit_ui(&app, "downloads", st.downloads.snapshot());
     Ok(())
+}
+
+/// Takes a download off the list, with what an unfinished one left on disk.
+#[tauri::command]
+async fn download_remove(app: AppHandle, id: u32) -> Res<()> {
+    let st = app.state::<AppState>();
+    st.downloads.remove(id);
+    emit_ui(&app, "downloads", st.downloads.snapshot());
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AllAction {
+    Pause,
+    Resume,
+    Clear,
+}
+
+/// Pause, resume or clear the whole list at once.
+#[tauri::command]
+async fn download_all(app: AppHandle, action: AllAction) -> Res<()> {
+    let st = app.state::<AppState>();
+    match action {
+        AllAction::Pause => st.downloads.pause_all(),
+        AllAction::Resume => st.downloads.resume_all(&app),
+        AllAction::Clear => st.downloads.clear_ended(),
+    }
+    emit_ui(&app, "downloads", st.downloads.snapshot());
+    Ok(())
+}
+
+/// Opens the page a download came from, to pick the video there again when
+/// its link has run out.
+#[tauri::command]
+async fn download_page(app: AppHandle, id: u32) -> Res<()> {
+    let (page, private) = app
+        .state::<AppState>()
+        .downloads
+        .page_of(id)
+        .ok_or("the page of this download is not known")?;
+    create_tab(&app, Some(page), private).map(|_| ())
 }
 
 /// Opens a finished download with the system's player.
@@ -2136,7 +2198,11 @@ fn main() {
             ))?;
 
             let extensions_on = cfg!(windows) && !extensions::list(&home).is_empty();
-            let downloads = Arc::new(downloads::Manager::default());
+            let own_list = (!probe::active()).then(|| home.clone());
+            let downloads = Arc::new(downloads::Manager::new(
+                own_list,
+                settings.remember_downloads,
+            ));
             downloads.limit.set(u64::from(settings.speed_limit_kbps) * 1024);
             downloads.set_parallel(usize::from(settings.parallel_downloads));
             let engine_start = prefs::EngineStart::from(&settings);
@@ -2227,6 +2293,9 @@ fn main() {
             media_download,
             probe_preview,
             download_cancel,
+            download_remove,
+            download_all,
+            download_page,
             download_open_folder,
             download_pause,
             download_resume,
@@ -2263,8 +2332,13 @@ fn main() {
             scripts::script_menu_run,
             scripts::script_answer
         ])
-        .run(tauri::generate_context!())
-        .expect("BM Osprey browser failed to start");
+        .build(tauri::generate_context!())
+        .expect("BM Osprey browser failed to start")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<AppState>().downloads.save();
+            }
+        });
 }
 
 #[cfg(test)]

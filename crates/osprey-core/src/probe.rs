@@ -1,4 +1,6 @@
-use reqwest::header::{CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use reqwest::header::{
+    CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, ETAG, LAST_MODIFIED, RANGE,
+};
 use reqwest::StatusCode;
 use serde::Serialize;
 
@@ -18,6 +20,10 @@ pub struct ProbeInfo {
     pub accepts_ranges: bool,
     pub content_type: Option<String>,
     pub filename: Option<String>,
+    /// The server's mark for this version of the file. A weak one (`W/`)
+    /// does not promise the same bytes, so it is left out.
+    pub etag: Option<String>,
+    pub modified: Option<String>,
 }
 
 /// Asks the server about a URL without downloading it. A small range
@@ -66,6 +72,8 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo> {
         .and_then(|cd| filename_from_disposition(&cd))
         .or_else(|| filename_from_url(&final_url));
 
+    let etag = header(ETAG).filter(|e| !e.starts_with("W/") && !e.is_empty());
+    let modified = header(LAST_MODIFIED);
     let kind = sniff_kind(&head)
         .or_else(|| classify(&final_url, content_type.as_deref()))
         .unwrap_or(MediaKind::Direct);
@@ -78,6 +86,8 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo> {
         accepts_ranges,
         content_type,
         filename,
+        etag,
+        modified,
     })
 }
 

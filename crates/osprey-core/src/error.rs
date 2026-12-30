@@ -26,6 +26,9 @@ pub enum Error {
     #[error("ffmpeg: {0}")]
     Ffmpeg(String),
 
+    #[error("the server stopped sending the file in parts")]
+    NoParts,
+
     #[error("{0}")]
     Unsupported(String),
 }

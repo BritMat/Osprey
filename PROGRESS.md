@@ -1,6 +1,49 @@
 # Progress
 
-Last updated: 7 Dec 2026 (late evening), by Claude in a cloud session (no Windows build).
+Last updated: 30 Dec 2026, by Claude in a cloud session (no Windows build).
+
+## Rebuild, branch `v0.4-rebuild` (from 30 Dec 2026)
+
+Bristo asked to build the whole thing up again with the skills at hand: a
+clean up, a check of what can fail, and a more advanced interface. The
+branch starts from `v0.4-solid` (PR #4, still open).
+
+Done:
+
+- Clean up (slopflix). Three copies of `percent_decode` are one now, and
+  two of them were wrong: one could crash on a `%` next to a letter that
+  is not plain ASCII (nothing sends it one today), the other broke VPN
+  proxy passwords with `+` or `&`. The unused `anyhow` crate, two mockup
+  pictures, unused CSS and two test-only functions are gone or moved.
+  Every text file has LF endings now except `.bat`
+  (`.git-blame-ignore-revs`).
+- What can go wrong with a download (operational excellence). Found by
+  reading the code, the first two shown with failing tests first:
+  - Two running downloads with the same file name wrote into one file.
+    `names.rs` holds a name while a download runs.
+  - A half file was finished with bytes of another file of that name. The
+    notes next to it (`.osprey.json`) now hold the ETag and date, and the
+    rest is only added when it is the same file. That also lets a fresh
+    link to the same file carry on.
+  - A connection that closed early could pass half a file off as whole.
+  - A stream's list of pieces that changed between runs mixed old and new
+    pieces (`keep_pieces_of_this_list`).
+  - ffmpeg went on after a cancel, and half a video could carry the
+    finished name. It now works in the pieces folder and the file is moved
+    out when whole.
+  - The list was lost on exit. `dlstore.rs` keeps it in `downloads.json`,
+    without cookies, without private tabs, and without the address or page
+    of finished ones. What was running comes back paused.
+  - Two quick tries, then failed. Now six, up to a minute apart, and every
+    new byte gives them back.
+  - A stalled download kept showing its last speed, and carrying on showed
+    a burst of speed for bytes that were already there.
+  - Pieces of a cancelled download stayed on disk for good.
+- `downloads.rs` is split: `player.rs` (what a request looks like),
+  `dlstore.rs` (the saved list), `partmap.rs` (which parts have arrived).
+
+In progress next: the new interface (`crates/osprey-app/ui/`): a downloads
+page with the part map, pause all, and a command palette.
 
 ## v0.4 Solid ground, branch `v0.4-solid` (from 7 Dec 2026)
 

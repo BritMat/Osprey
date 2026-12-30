@@ -2,6 +2,7 @@
 //! events to a callback, so the command line and the browser can each show
 //! them their own way.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,11 +19,24 @@ pub enum Progress {
         total: Option<u64>,
         unit: Unit,
     },
-    /// Some amount of work finished, in the unit given by `Start`.
-    Advance(u64),
+    /// Where the file will be saved, and what is on disk for it until it
+    /// is done. `names::remove_leftovers` clears that away when the person
+    /// gives the download up.
+    Place {
+        file: PathBuf,
+        leftovers: Vec<PathBuf>,
+    },
+    /// Work an earlier run already finished: `n` units from `at` on, in the
+    /// unit given by `Start`.
+    Have { at: u64, n: u64 },
+    /// Work that just finished: `n` units from `at` on. For a stream `at`
+    /// is the number of the piece.
+    Advance { at: u64, n: u64 },
     /// Bytes received. Sent by stream downloads, whose `Advance` counts
     /// pieces, so speed and time left can be shown in bytes too.
     Bytes(u64),
+    /// Everything is here, and ffmpeg is making one file of it.
+    Joining,
     /// A human readable note, such as "picked 1280x720 variant".
     Status(String),
     /// The current stage is done.

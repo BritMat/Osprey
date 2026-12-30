@@ -1065,6 +1065,11 @@ listen('downloads', (list) => {
   // Media panel open, the toast and the ring on the button say it instead.
   if (list.length > before && !state.panel && !state.settingsOpen) togglePanel('downloads');
 });
+// Between changes of the list only the numbers of running downloads come.
+listen('download-numbers', (list) => {
+  for (const n of list) Object.assign(state.downloads.find((d) => d.id === n.id) || {}, n);
+  renderDownloads();
+});
 // Ctrl+J pressed while a page has focus.
 listen('toggle-panel', (name) => { if (state.settingsOpen) toggleSettings(false); togglePanel(name); });
 listen('net', renderNet);
