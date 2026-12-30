@@ -61,7 +61,7 @@ const SNIFFER_JS: &str = include_str!("../scripts/sniffer.js");
 const PRIVATE_JS: &str = include_str!("../scripts/private.js");
 const WEBRTC_GUARD_JS: &str = include_str!("../scripts/webrtc-guard.js");
 const GPC_JS: &str = include_str!("../scripts/gpc.js");
-const PRIVATE_NEWTAB_HTML: &str = include_str!("../ui/newtab-private.html");
+const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
 
 #[derive(Debug, Clone, Serialize)]
 struct Tab {
@@ -112,6 +112,8 @@ struct AppState {
     panel_open: Mutex<bool>,
     /// The settings page is open and covers the tabs.
     covered: Mutex<bool>,
+    /// How far the page is moved down for the list under the address bar.
+    drop: Mutex<f64>,
     /// Engine settings as they were at start up, the same for every tab.
     engine_start: prefs::EngineStart,
     tor_addr: Mutex<Option<String>>,
@@ -195,11 +197,12 @@ fn text_url(target: &str) -> Url {
 /// The browser's own new tab page. Built as a full URL so the search
 /// address can ride after # (a plain file path would not allow it).
 fn new_tab_url(private: bool, st: &AppState) -> WebviewUrl {
-    let (template, name) = {
+    let (template, name, theme) = {
         let s = st.settings.lock().expect("settings");
         (
             search::template(&s.search, s.search_custom.as_deref()),
             search::name(&s.search, s.search_custom.as_deref()),
+            s.theme.clone(),
         )
     };
     if private {
@@ -217,14 +220,16 @@ fn new_tab_url(private: bool, st: &AppState) -> WebviewUrl {
     let hash: String = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("se", &template)
         .append_pair("name", name)
+        .append_pair("theme", &theme)
         .finish();
     u.set_fragment(Some(&hash));
     WebviewUrl::CustomProtocol(u)
 }
 
-/// The private new tab page as one self-contained data: address. It has
-/// no script, so the app's strict security policy does not stop it, and
-/// its search box is a plain form for the chosen engine.
+/// The private new tab page as one self-contained data: address, made from
+/// the normal one. It has no script, so the app's strict security policy
+/// does not stop it, and its search box is a plain form for the chosen
+/// engine.
 fn private_new_tab_url(template: &str, name: &str) -> Url {
     let f = search::form(template, name);
     let attr = |v: &str| {
@@ -245,11 +250,20 @@ fn private_new_tab_url(template: &str, name: &str) -> Url {
             )
         })
         .collect();
-    let html = PRIVATE_NEWTAB_HTML
-        .replace("SEARCH_ACTION", &attr(&f.action))
-        .replace("SEARCH_FIELD", &attr(&f.field))
-        .replace("SEARCH_NAME", &attr(&f.name))
-        .replace("<!--SEARCH_HIDDEN-->", &hidden);
+    let html = NEWTAB_HTML
+        .replace(
+            "<html lang=\"en\">",
+            "<html lang=\"en\" data-theme=\"private\">",
+        )
+        .replace("<title>New tab</title>", "<title>Private tab</title>")
+        .replace("https://duckduckgo.com/", &attr(&f.action))
+        .replace("name=\"q\"", &format!("name=\"{}\"", attr(&f.field)))
+        .replace(
+            "Search with DuckDuckGo",
+            &format!("Search privately with {}", attr(&f.name)),
+        )
+        .replace("</form>", &format!("{hidden}</form>"))
+        .replace("<script src=\"newtab.js\"></script>", "");
     let mut encoded = String::with_capacity(html.len() * 2);
     for b in html.bytes() {
         if b.is_ascii_alphanumeric() || b" -_.~!*'()/:;,=".contains(&b) {
@@ -472,11 +486,12 @@ fn content_bounds(app: &AppHandle) -> (LogicalPosition<f64>, LogicalSize<f64>) {
     };
     let size = window_size(app);
     let e = edge(app);
+    let top = TOP_HEIGHT + *st.drop.lock().expect("drop");
     (
-        LogicalPosition::new(e, TOP_HEIGHT),
+        LogicalPosition::new(e, top),
         LogicalSize::new(
             (size.width - panel - 2.0 * e).max(240.0),
-            (size.height - TOP_HEIGHT - e).max(120.0),
+            (size.height - top - e).max(120.0),
         ),
     )
 }
@@ -1244,9 +1259,17 @@ async fn tab_text_mode(app: AppHandle, id: u32, on: bool) -> Res<()> {
 }
 
 #[tauri::command]
-async fn layout(app: AppHandle, panel_open: bool, covered: Option<bool>) -> Res<()> {
+async fn layout(
+    app: AppHandle,
+    panel_open: bool,
+    covered: Option<bool>,
+    drop: Option<f64>,
+) -> Res<()> {
     let st = app.state::<AppState>();
     *st.panel_open.lock().expect("panel") = panel_open;
+    if let Some(d) = drop {
+        *st.drop.lock().expect("drop") = d.clamp(0.0, 400.0);
+    }
     if let Some(c) = covered {
         *st.covered.lock().expect("covered") = c;
         let active = st.tabs.lock().expect("tabs").active;
@@ -1936,11 +1959,16 @@ async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<(
             create_tab(&app, None, true)?;
         }
         "close_tab" => close_tab(&app, id),
-        "focus_address" => {
+        "focus_address" | "quick" => {
             if let Some(ui) = app.get_webview("ui") {
                 let _ = ui.set_focus();
             }
-            emit_ui(&app, "focus-address", ());
+            let event = if action == "quick" {
+                "quick"
+            } else {
+                "focus-address"
+            };
+            emit_ui(&app, event, ());
         }
         "downloads" => emit_ui(&app, "toggle-panel", "downloads"),
         "next_tab" | "prev_tab" => {
@@ -2222,6 +2250,7 @@ fn main() {
                 extensions_on,
                 panel_open: Mutex::new(false),
                 covered: Mutex::new(false),
+                drop: Mutex::new(0.0),
                 engine_start,
                 tor_addr: Mutex::new(tor),
                 shortcut_times: Mutex::new(Vec::new()),
@@ -2401,9 +2430,9 @@ mod tests {
         // No script at all, so a strict security policy cannot break it.
         assert!(!u.as_str().to_ascii_lowercase().contains("%3cscript"));
         assert!(u.as_str().contains("duckduckgo.com"));
-        assert!(!u.as_str().contains("SEARCH_"), "every marker is filled in");
+        assert!(u.as_str().contains("data-theme=%22private%22"));
         // Tauri rewrites data: pages unescaped, so a hash sign would cut it short.
-        assert!(!PRIVATE_NEWTAB_HTML.contains('#'));
+        assert!(!NEWTAB_HTML.contains('#'));
     }
 
     #[test]

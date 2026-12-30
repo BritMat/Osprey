@@ -1,83 +1,6 @@
-// BM Osprey browser interface. Plain JavaScript, no framework, so it
-// loads instantly and costs almost nothing while idle. All state comes
-// from the Rust side as events.
+// The browser around the page: tabs, toolbar, the side panel with media,
+// scripts and the network, and the settings page.
 'use strict';
-
-const T = window.__TAURI_INTERNALS__;
-const invoke = (cmd, args = {}) => T.invoke(cmd, args);
-const listen = (event, cb) =>
-  invoke('plugin:event|listen', { event, target: { kind: 'Any' }, handler: T.transformCallback((e) => cb(e.payload)) });
-
-const $ = (id) => document.getElementById(id);
-const state = { tabs: [], active: null, media: {}, thumbs: {}, pageThumb: {}, closed: {}, downloads: [], net: null, panel: null, scripts: null, settings: null, settingsOpen: false };
-
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-}
-function activeTab() { return state.tabs.find((t) => t.id === state.active); }
-function bytes(n) {
-  if (!n) return '0 B';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (i ? n.toFixed(1) : n) + ' ' + u[i];
-}
-function hostOf(url) { try { return new URL(url).host; } catch { return ''; } }
-function letterOf(t) {
-  const h = hostOf(t.url).replace(/^www\./, '');
-  return (h || t.title || '·').charAt(0);
-}
-// Errors show for a few seconds in the tab strip, so nothing fails silently.
-let toastTimer = 0;
-function toast(text, action, kind) {
-  const t = $('toast');
-  $('toast-text').textContent = String(text).slice(0, 200);
-  const b = $('toast-action');
-  b.hidden = !action;
-  if (action) { b.textContent = action.label; b.onclick = () => { t.hidden = true; action.run(); }; }
-  t.classList.toggle('info', kind === 'info');
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, action ? 9000 : 6000);
-}
-function report(err) {
-  console.warn(err);
-  toast(err && err.message ? err.message : err);
-}
-
-// Puts one element per item into `box`, in order, keyed by `key`. An item
-// whose HTML has not changed keeps its element, so hover, focus and a click
-// that is half done all survive an update. `init` runs on new elements only.
-function patch(box, items, key, html, init) {
-  const old = new Map();
-  for (const el of box.children) if (el.dataset.key != null) old.set(el.dataset.key, el);
-  const tpl = document.createElement('template');
-  const keep = new Set();
-  let at = box.firstElementChild;
-  for (const it of items) {
-    const k = String(key(it));
-    const h = html(it);
-    let el = old.get(k);
-    if (!el || el._html !== h) {
-      tpl.innerHTML = h.trim();
-      const fresh = tpl.content.firstElementChild;
-      fresh.dataset.key = k;
-      fresh._html = h;
-      if (init) init(fresh, it);
-      if (el) {
-        if (el === at) at = fresh;
-        el.replaceWith(fresh);
-      }
-      el = fresh;
-    }
-    keep.add(el);
-    if (el === at) at = at.nextElementSibling;
-    else box.insertBefore(el, at);
-  }
-  for (const el of [...box.children]) if (!keep.has(el)) el.remove();
-}
-// Sets text or markup only when it changed, so nothing redraws for nothing.
-function setHTML(el, h) { if (el._html !== h) { el._html = h; el.innerHTML = h; } }
 
 // ---------- tabs ----------
 function renderTabs() {
@@ -86,11 +9,11 @@ function renderTabs() {
     const name = t.title || t.url || 'New tab';
     return `
     <div class="tab${on ? ' active' : ''}${t.private ? ' private' : ''}${t.loading ? ' loading' : ''}${t.sleeping ? ' sleeping' : ''}"
-         data-id="${t.id}" role="tab" tabindex="0" aria-selected="${on}" title="${esc(name)}${t.private ? ' (private)' : ''}">
+         data-id="${t.id}" role="tab" tabindex="0" aria-selected="${on}" aria-keyshortcuts="Delete" title="${esc(name)}${t.private ? ' (private)' : ''}">
       <span class="tab-letter" aria-hidden="true">${esc(letterOf(t))}</span>
       <span class="tab-title">${esc(name)}</span>
       ${t.media ? `<span class="tab-media" title="${t.media} found">${t.media}</span>` : ''}
-      <button class="tab-close" data-close="${t.id}" tabindex="-1" aria-label="Close tab" title="Close tab (Ctrl+W)"><svg><use href="#i-close"/></svg></button>
+      <span class="tab-close" data-close="${t.id}" aria-hidden="true" title="Close tab (Ctrl+W)">${icon('close')}</span>
     </div>`;
   });
   renderToolbar();
@@ -125,8 +48,7 @@ $('tabs').addEventListener('keydown', (e) => {
 // ---------- toolbar ----------
 function renderToolbar() {
   const t = activeTab();
-  const input = $('address');
-  if (document.activeElement !== input) input.value = t ? t.url : '';
+  renderAddress();
   document.body.classList.toggle('private-tab', !!(t && t.private));
   setHTML($('reload'), `<svg><use href="#i-${t && t.loading ? 'stop' : 'reload'}"/></svg>`);
   $('reload').title = t && t.loading ? 'Stop' : 'Reload (F5)';
@@ -143,24 +65,10 @@ function renderToolbar() {
   $('dl-btn').classList.toggle('busy', sized.length > 0);
   $('dl-btn').style.setProperty('--p', sized.length ? (100 * done / sized.length).toFixed(1) + '%' : '0%');
   $('media-btn').classList.toggle('on', state.panel === 'media');
-  $('dl-btn').classList.toggle('on', state.panel === 'downloads');
+  $('dl-btn').classList.toggle('on', state.panel === 'downloads' || state.page === 'downloads');
   $('scripts-btn').classList.toggle('on', state.panel === 'scripts');
-  $('settings-btn').classList.toggle('on', state.settingsOpen);
+  $('settings-btn').classList.toggle('on', state.page === 'settings');
 }
-
-$('address-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const t = activeTab();
-  const input = $('address').value.trim();
-  if (!input) return;
-  $('address').blur();
-  if (t) invoke('tab_navigate', { id: t.id, input }).catch(report);
-  else invoke('tab_new', { url: input, private: false }).catch(report);
-});
-$('address').addEventListener('focus', (e) => e.target.select());
-$('address').addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { e.target.value = activeTab()?.url || ''; e.target.blur(); }
-});
 
 const onActive = (cmd) => () => { const t = activeTab(); if (t) invoke(cmd, { id: t.id }).catch(report); };
 $('back').onclick = onActive('tab_back');
@@ -173,11 +81,11 @@ $('media-btn').onclick = () => togglePanel('media');
 $('dl-btn').onclick = () => togglePanel('downloads');
 $('scripts-btn').onclick = () => togglePanel('scripts');
 $('route-pill').onclick = () => togglePanel('network');
-$('settings-btn').onclick = () => toggleSettings();
+$('settings-btn').onclick = () => togglePage('settings');
 
 // ---------- side panel ----------
 function togglePanel(name) {
-  if (state.settingsOpen) toggleSettings(false);
+  if (state.page) togglePage(null);
   state.panel = state.panel === name ? null : name;
   if (state.panel !== 'media') stopPreview();
   $('panel').hidden = !state.panel;
@@ -189,6 +97,27 @@ function togglePanel(name) {
   invoke('layout', { panelOpen: !!state.panel, covered: null }).catch(report);
   if (state.panel === 'network') invoke('net_status').then(renderNet).catch(report);
   if (state.panel === 'scripts') invoke('scripts_view').then(renderScripts).catch(report);
+  if (state.panel === 'downloads') renderPanel();
+  renderToolbar();
+}
+const openPanel = (name) => { if (state.panel !== name) togglePanel(name); };
+
+// A page of the app itself, over the web page: the settings or the
+// downloads. `open` true keeps it open when it already is.
+function togglePage(name, open) {
+  const next = state.page === name && !open ? null : name;
+  if (next === state.page) return;
+  const was = state.page;
+  state.page = next;
+  if (was === 'settings') leaveSettings();
+  if (next) stopPreview();
+  if (next === 'settings') enterSettings();
+  $('settings').hidden = next !== 'settings';
+  $('downloads').hidden = next !== 'downloads';
+  invoke('layout', { panelOpen: !!state.panel, covered: !!next }).catch(report);
+  if (next === 'downloads') renderPage();
+  // The keyboard carries on from the top of the page that just opened.
+  if (next) $(next).querySelector('h2').focus({ preventScroll: true });
   renderToolbar();
 }
 document.querySelector('.panel-nav').addEventListener('click', (e) => {
@@ -196,13 +125,6 @@ document.querySelector('.panel-nav').addEventListener('click', (e) => {
   if (b && b.dataset.panel !== state.panel) togglePanel(b.dataset.panel);
 });
 
-function clock(s) {
-  if (!s || !isFinite(s)) return '';
-  s = Math.round(s);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-  const two = (n) => String(n).padStart(2, '0');
-  return h ? `${h}:${two(m)}:${two(sec)}` : `${m}:${two(sec)}`;
-}
 function rate(bps) { return bps >= 1e6 ? (bps / 1e6).toFixed(1) + ' Mbps' : Math.round(bps / 1e3) + ' kbps'; }
 function resLabel(w, h) { return h ? `${h}p` : (w ? `${w}w` : 'auto'); }
 
@@ -291,7 +213,7 @@ function extractedCard(t, m) {
         ${previewBtn(m, m.name, `data-format="${esc(f.id)}"`)}
         ${downloadBtn(m, { format: f.id, label: res, go: top })}
       </div>`;
-  }).join('');
+  });
   const video = formats.filter((f) => !f.audio_only).length;
   const sub = [`<span class="tag">${esc(x.extractor)}</span>`, esc(m.host)];
   if (video) sub.push(`${video} ${video === 1 ? 'quality' : 'qualities'}`);
@@ -299,7 +221,7 @@ function extractedCard(t, m) {
   if (x.drm_formats) sub.push(`${x.drm_formats} DRM formats left out`);
   const len = x.duration ? (x.live ? 'live' : clock(x.duration)) : '';
   return `<div class="card">${cardHead(t, m, x.title || m.name, subLine(sub), len, !video)}
-    ${rows ? `<div class="rows">${rows}</div>` : ''}</div>`;
+    ${rowsOf(m, rows)}</div>`;
 }
 
 function mediaCard(t, m) {
@@ -337,19 +259,30 @@ function mediaCard(t, m) {
         ${n === 0 ? previewBtn(m, name) : '<span class="empty"></span>'}
         ${downloadBtn(m, { height: q.height || '', format: q.id || '', label: res, go: n === 0 })}
       </div>`;
-    }).join('');
+    });
   } else {
     const res = h ? resLabel(w, h) : (i.audio_only ? 'audio' : label);
-    rows = `
+    rows = [`
       <div class="row">
         <b class="top">${res}</b>
         <span>${w && h ? `${w}×${h}` : ''}</span>
         <span class="sz">${i.size ? bytes(i.size) : ''}</span>
         ${previewBtn(m, name)}
         ${downloadBtn(m, { label: res, go: true })}
-      </div>`;
+      </div>`];
   }
-  return `<div class="card">${cardHead(t, m, name, subLine(sub), len, i.audio_only)}<div class="rows">${rows}</div></div>`;
+  return `<div class="card">${cardHead(t, m, name, subLine(sub), len, i.audio_only)}${rowsOf(m, rows)}</div>`;
+}
+
+// The best qualities first. The rest wait behind a button, so one video
+// does not push the next one off the panel.
+const SHOWN_ROWS = 3;
+const allRows = new Set();
+function rowsOf(m, rows) {
+  if (!rows.length) return '';
+  const open = allRows.has(m.url) || rows.length <= SHOWN_ROWS + 1;
+  const more = open ? '' : `<button class="more" data-more="${esc(m.url)}">Show ${rows.length - SHOWN_ROWS} more</button>`;
+  return `<div class="rows">${(open ? rows : rows.slice(0, SHOWN_ROWS)).join('')}${more}</div>`;
 }
 
 const GROUPS = [['video', 'Video'], ['audio', 'Audio'], ['images', 'Images'], ['subtitles', 'Subtitles'], ['unidentified', 'Unidentified']];
@@ -498,6 +431,8 @@ async function startPreview(tab, url, name, format) {
 $('preview-close').onclick = stopPreview;
 
 $('media-groups').addEventListener('click', (e) => {
+  const more = e.target.closest('[data-more]');
+  if (more) { allRows.add(more.dataset.more); renderMedia(); return; }
   const pv = e.target.closest('[data-preview]');
   if (pv) {
     const t = activeTab();
@@ -516,7 +451,7 @@ $('media-groups').addEventListener('click', (e) => {
     // Stay on the media list, so more qualities can be picked. The ring on
     // the downloads button shows the progress.
     if (state.panel !== 'downloads') {
-      toast(`Added ${b.dataset.label || 'it'} to downloads`, { label: 'Show', run: () => { if (state.panel !== 'downloads') togglePanel('downloads'); } }, 'info');
+      toast(`Added ${b.dataset.label || 'it'} to downloads`, { label: 'Show', run: () => openPanel('downloads') }, 'info');
     }
   }).catch((err) => {
     sent.delete(key);
@@ -524,90 +459,6 @@ $('media-groups').addEventListener('click', (e) => {
     report(err);
   });
 });
-
-const STATE_TEXT = { queued: 'Waiting', running: 'Downloading', merging: 'Joining pieces', paused: 'Paused', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
-function eta(s) {
-  if (s == null) return '';
-  if (s < 60) return `${s} s left`;
-  if (s < 3600) return `${Math.round(s / 60)} min left`;
-  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min left`;
-}
-function dlButtons(d) {
-  const b = (act, icon, label) => `<button class="chip" data-act="${act}" data-id="${d.id}"><svg><use href="#i-${icon}"/></svg>${label}</button>`;
-  switch (d.state) {
-    case 'queued': case 'running': return b('pause', 'pause', 'Pause') + b('cancel', 'close', 'Cancel');
-    case 'merging': return '';
-    case 'paused': return b('resume', 'play', 'Resume') + b('cancel', 'close', 'Cancel');
-    case 'failed': case 'cancelled': return b('resume', 'retry', 'Retry');
-    case 'done': return b('open', 'play', 'Play') + b('show', 'folder', 'Show in folder');
-    default: return '';
-  }
-}
-// The bar glows with a moving sheen while a download runs, turns grey when
-// paused and green when done. Each card is built once per state. Progress
-// updates only move the bar and change the numbers, so a click on Pause is
-// never lost to an update, and an update costs no layout.
-const ACTIVE = ['running', 'merging', 'queued', 'paused'];
-function dlShell(d) {
-  const note = d.note && ['running', 'paused', 'queued', 'merging', 'done'].includes(d.state) && !['video', 'audio', 'download'].includes(d.note) ? d.note : '';
-  return `
-    <div class="card dl">
-      <div class="name" title="${esc(d.path || d.url)}">${esc(d.name)}</div>
-      <div class="barx ${d.state}" role="progressbar" aria-label="${esc(d.name)}" aria-valuemin="0" aria-valuemax="100"><i></i></div>
-      <div class="stat"></div>
-      ${note ? `<div class="dl-note">${esc(note)}</div>` : ''}
-      ${d.error ? `<div class="dl-err">${esc(d.error)}</div>` : ''}
-      <div class="acts">${dlButtons(d)}</div>
-    </div>`;
-}
-function dlNumbers(el, d) {
-  const pct = d.total ? Math.min(100, (d.done / d.total) * 100) : (d.state === 'done' ? 100 : 0);
-  const bar = el.querySelector('.barx');
-  bar.querySelector('i').style.setProperty('--p', pct.toFixed(1) + '%');
-  bar.setAttribute('aria-valuenow', Math.round(pct));
-  const amount = d.unit === 'segments'
-    ? `<b>${d.done}${d.total ? ' / ' + d.total : ''}</b> pieces${d.bytes ? ' · ' + bytes(d.bytes) : ''}`
-    : `<b>${bytes(d.done)}</b>${d.total ? ' of ' + bytes(d.total) : ''}`;
-  const share = d.total && d.state !== 'done' ? `<span class="pct">${Math.floor(pct)}%</span> · ` : '';
-  const left = d.state === 'done' ? `<b>${STATE_TEXT.done}</b> · ${bytes(d.bytes || d.done)}` : share + amount;
-  const right = d.state === 'running'
-    ? `${d.speed ? `<b>${bytes(d.speed)}/s</b>` : ''}${d.eta != null ? ' · ' + eta(d.eta) : ''}`
-    : d.state === 'done' ? '' : `${STATE_TEXT[d.state] || d.state}${d.private ? ' · private' : ''}`;
-  setHTML(el.querySelector('.stat'), `<span>${left}</span><span>${right}</span>`);
-}
-function renderDownloads() {
-  const box = $('dl-list');
-  if (!state.downloads.length) {
-    setHTML(box, '<p class="panel-intro">No downloads yet. Open the Media tab on a page with a video and pick a quality.</p>');
-    renderToolbar();
-    return;
-  }
-  if (box._html) { box.textContent = ''; box._html = ''; }
-  // Newest first, with what is still going above what is finished.
-  const list = [...state.downloads].reverse();
-  const going = list.filter((d) => ACTIVE.includes(d.state));
-  const ended = list.filter((d) => !ACTIVE.includes(d.state));
-  const head = (k, label, n) => ({ head: k, label, n });
-  const items = [];
-  if (going.length) items.push(head('going', 'In progress', going.length), ...going);
-  if (ended.length) items.push(head('ended', 'Finished', ended.length), ...ended);
-  patch(box, items, (x) => x.head ? 'h-' + x.head : x.id, (x) => x.head
-    ? `<div class="dl-head"><h3 class="sub">${x.label}</h3><span class="n">${x.n}</span></div>`
-    : dlShell(x), (el, x) => { if (!x.head) dlNumbers(el, x); });
-  for (const el of box.children) {
-    const d = el.dataset.key.startsWith('h-') ? null : state.downloads.find((x) => String(x.id) === el.dataset.key);
-    if (d) dlNumbers(el, d);
-  }
-  renderToolbar();
-}
-$('dl-list').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-act]');
-  if (!b) return;
-  const id = Number(b.dataset.id);
-  const cmd = { pause: 'download_pause', resume: 'download_resume', cancel: 'download_cancel', open: 'download_open', show: 'download_show' }[b.dataset.act];
-  if (cmd) invoke(cmd, { id }).catch(report);
-});
-$('open-folder').onclick = () => invoke('download_open_folder').catch(report);
 
 // ---------- network ----------
 function renderNet(n) {
@@ -627,7 +478,7 @@ function renderNet(n) {
 
   const s = n.stats;
   $('net-status').innerHTML = `
-    <strong>${esc(n.label)}${n.ok ? '' : ' is not reachable'}</strong>
+    <strong><i class="dot"></i>${esc(n.label)}${n.ok ? '' : ' is not reachable'}</strong>
     <span>${esc(n.route)}</span>
     ${!n.ok || s.last_error ? `<span class="problem">${esc(n.problem || s.last_error || '')}</span>` : ''}`;
   document.querySelectorAll('.mode').forEach((m) => {
@@ -653,7 +504,7 @@ function renderNet(n) {
   $('restore-tabs').checked = n.restore_tabs;
   $('gpc').checked = n.gpc;
   renderSearch(n);
-  if (document.activeElement !== $('speed-limit')) $('speed-limit').value = String(n.speed_limit_kbps);
+  for (const s of document.querySelectorAll('.speed-limit')) if (document.activeElement !== s) s.value = String(n.speed_limit_kbps);
   document.body.classList.toggle('always-private', !!n.always_private);
   $('stats').innerHTML = `
     <div><dt>Blocked</dt><dd>${s.blocked}</dd></div>
@@ -735,7 +586,7 @@ function saveOwnSearch() {
 }
 $('search-custom-go').addEventListener('click', saveOwnSearch);
 $('search-custom').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveOwnSearch(); });
-$('speed-limit').addEventListener('change', (e) => setPrefs({ speed_limit_kbps: Number(e.target.value) }));
+document.querySelectorAll('.speed-limit').forEach((s) => s.addEventListener('change', (e) => setPrefs({ speed_limit_kbps: Number(e.target.value) })));
 $('clear-data').onclick = (e) => {
   const b = e.currentTarget;
   invoke('clear_browsing_data').then(() => { b.textContent = 'Cleared'; setTimeout(() => (b.textContent = 'Clear cookies and site data'), 2000); }).catch(report);
@@ -753,9 +604,10 @@ document.addEventListener('keydown', (e) => {
   else if (mod && key === 'w' && t) run('tab_close', { id: t.id });
   else if (mod && key === 'l') $('address').focus();
   else if (mod && key === 'j') togglePanel('downloads');
-  else if (key === 'escape' && state.settingsOpen) toggleSettings(false);
+  else if (mod && key === 'k') openQuick(true);
+  else if (key === 'escape' && state.page) togglePage(null);
   else if (key === 'escape' && state.panel && !typing) { togglePanel(state.panel); $('address').blur(); }
-  else if (mod && key === ',') toggleSettings();
+  else if (mod && key === ',') togglePage('settings');
   else if (mod && key === 'tab' && state.tabs.length > 1) {
     const i = state.tabs.findIndex((x) => x.id === state.active);
     const n = state.tabs[(i + (e.shiftKey ? state.tabs.length - 1 : 1)) % state.tabs.length];
@@ -793,7 +645,7 @@ function renderScripts(v) {
     <li data-script="${esc(s.id)}">
       <div class="script-head">
         <span class="script-name" title="${esc(s.description)}">${esc(s.name)}</span>
-        <input type="checkbox" class="sw" data-toggle title="On or off" ${s.enabled ? 'checked' : ''}>
+        <input type="checkbox" class="sw" data-toggle title="On or off" aria-label="${esc(s.name)}" ${s.enabled ? 'checked' : ''}>
       </div>
       <div class="panel-row">
         <span class="fine">${esc(s.version)}</span>
@@ -877,23 +729,16 @@ function showSection(name) {
   if (name === 'privacy') invoke('net_status').then(renderNet).catch(report);
 }
 
-function toggleSettings(open = !state.settingsOpen) {
-  if (open === state.settingsOpen) return;
-  state.settingsOpen = open;
-  if (open) {
-    stopPreview();
-    $('away-net').append($('net-manage'));
-    $('away-scripts').append($('scripts-manage'));
-    invoke('settings_view').then(renderSettings).catch(report);
-    invoke('net_status').then(renderNet).catch(report);
-    invoke('scripts_view').then(renderScripts).catch(report);
-  } else {
-    $('home-net').append($('net-manage'));
-    $('home-scripts').append($('scripts-manage'));
-  }
-  $('settings').hidden = !open;
-  invoke('layout', { panelOpen: !!state.panel, covered: open }).catch(report);
-  renderToolbar();
+function enterSettings() {
+  $('away-net').append($('net-manage'));
+  $('away-scripts').append($('scripts-manage'));
+  invoke('settings_view').then(renderSettings).catch(report);
+  invoke('net_status').then(renderNet).catch(report);
+  invoke('scripts_view').then(renderScripts).catch(report);
+}
+function leaveSettings() {
+  $('home-net').append($('net-manage'));
+  $('home-scripts').append($('scripts-manage'));
 }
 $('settings-nav').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-sec]');
@@ -911,8 +756,8 @@ function renderSettings(v) {
   state.settings = v;
   applyAppearance(v);
   keep($('set-dir'), v.downloads_dir);
-  $('dl-where').textContent = 'Saved to ' + v.downloads_dir;
   keep($('set-parallel'), String(v.parallel_downloads));
+  $('set-remember').checked = v.remember_downloads;
   keep($('set-sleep'), String(v.sleep_after_minutes));
   if (!$('set-sleep').value) $('set-sleep').value = '20';
   document.querySelectorAll('[data-engine]').forEach((el) => { el.hidden = !v.engine_settings; });
@@ -923,7 +768,7 @@ function renderSettings(v) {
   $('filters-ads').checked = v.block_ads;
   $('lists').innerHTML = v.lists.map((l) => `
     <div class="opt"><div><strong>${esc(l.name)}</strong><small>${l.have ? 'Saved ' + esc(dateOf(l.saved)) : 'Not downloaded yet. Update to get it.'}</small></div>
-      <input type="checkbox" class="sw" data-list="${esc(l.id)}" ${l.on ? 'checked' : ''} title="On or off"></div>`).join('');
+      <input type="checkbox" class="sw" data-list="${esc(l.id)}" ${l.on ? 'checked' : ''} title="On or off" aria-label="${esc(l.name)}"></div>`).join('');
   if (document.activeElement !== $('rules') && !$('rules').dataset.dirty) $('rules').value = v.custom_rules;
   document.querySelectorAll('.sw-theme').forEach((b) => {
     b.classList.toggle('on', b.dataset.theme === v.theme);
@@ -940,6 +785,7 @@ $('set-dir-go').onclick = () => change({ downloads_dir: $('set-dir').value }).th
 $('set-dir').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('set-dir-go').click(); });
 $('set-dir-open').onclick = () => invoke('download_open_folder').catch(report);
 $('set-parallel').addEventListener('change', (e) => change({ parallel_downloads: Number(e.target.value) }));
+$('set-remember').addEventListener('change', (e) => change({ remember_downloads: e.target.checked }));
 $('set-sleep').addEventListener('change', (e) => change({ sleep_after_minutes: Number(e.target.value) }));
 $('set-gpu').addEventListener('change', (e) => change({ hardware_acceleration: e.target.checked }));
 $('set-cache').addEventListener('change', (e) => change({ cache_mb: Number(e.target.value) }));
@@ -1053,25 +899,12 @@ $('import-file').addEventListener('change', async (e) => {
 
 // ---------- start ----------
 listen('tabs', (v) => {
-  if (v.active !== state.active) { stopPreview(); if (state.settingsOpen) toggleSettings(false); }
+  if (v.active !== state.active) { stopPreview(); if (state.page) togglePage(null); }
   state.tabs = v.tabs; state.active = v.active; renderTabs(); renderMedia();
 });
 listen('media', (v) => { state.media[v.tab] = v.items; state.pageThumb[v.tab] = v.thumb; if (v.tab === state.active) renderMedia(); else renderToolbar(); });
-listen('downloads', (list) => {
-  const before = state.downloads.length;
-  state.downloads = list;
-  renderDownloads();
-  // A new download opens the list only when no panel is open. With the
-  // Media panel open, the toast and the ring on the button say it instead.
-  if (list.length > before && !state.panel && !state.settingsOpen) togglePanel('downloads');
-});
-// Between changes of the list only the numbers of running downloads come.
-listen('download-numbers', (list) => {
-  for (const n of list) Object.assign(state.downloads.find((d) => d.id === n.id) || {}, n);
-  renderDownloads();
-});
 // Ctrl+J pressed while a page has focus.
-listen('toggle-panel', (name) => { if (state.settingsOpen) toggleSettings(false); togglePanel(name); });
+listen('toggle-panel', togglePanel);
 listen('net', renderNet);
 listen('settings', renderSettings);
 listen('scripts', renderScripts);

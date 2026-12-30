@@ -200,5 +200,13 @@
         invoke('tab_shortcut', { action: action }).catch(function () {});
       }
     }, true);
+    // Many sites have a Ctrl+K of their own. Theirs wins: this waits until
+    // the page has seen the key, and stays quiet when the page used it.
+    window.addEventListener('keydown', function (e) {
+      if (!e.isTrusted || !(e.ctrlKey || e.metaKey) || e.shiftKey || (e.key || '').toLowerCase() !== 'k') return;
+      setTimeout(function () {
+        if (!e.defaultPrevented) invoke('tab_shortcut', { action: 'quick' }).catch(function () {});
+      }, 0);
+    });
   }
 })();
