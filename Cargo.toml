@@ -7,7 +7,7 @@ version = "0.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["Bristo Mathew <reach.bristo@gmail.com>"]
-repository = "https://github.com/BritMat/bm-osprey"
+repository = "https://github.com/BritMat/Osprey"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }

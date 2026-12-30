@@ -1,5 +1,5 @@
 //! osprey-core is the engine behind BM Osprey. It has no UI of its own, so the
-//! CLI, a future desktop app and BM Aegis can all share it.
+//! command line tool and the browser share it.
 //!
 //! The usual entry point is [`fetch`], which probes a URL, picks the right
 //! strategy (multi connection download or HLS assembly) and hands the
@@ -313,6 +313,14 @@ fn stream_name(url: &str) -> String {
         }
     }
     "video".into()
+}
+
+/// Turns `%20` style codes back into text. Anything that is not a proper
+/// code stays as it is.
+pub(crate) fn percent_decode(s: &str) -> String {
+    percent_encoding::percent_decode_str(s)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 /// Makes a name safe on Windows, macOS and Linux.

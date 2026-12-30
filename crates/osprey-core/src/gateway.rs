@@ -81,8 +81,9 @@ impl Upstream {
         } else {
             format!("{host}:{port}")
         };
-        let user = (!parsed.username().is_empty()).then(|| percent_decode(parsed.username()));
-        let pass = parsed.password().map(percent_decode);
+        let user =
+            (!parsed.username().is_empty()).then(|| crate::percent_decode(parsed.username()));
+        let pass = parsed.password().map(crate::percent_decode);
         Ok(match parsed.scheme() {
             "socks5h" | "socks5" => Self::Socks5 { addr, user, pass },
             "http" | "https" => Self::Http { addr, user, pass },
@@ -119,13 +120,6 @@ impl Upstream {
             Self::Socks5 { addr, .. } | Self::Http { addr, .. } => Some(addr),
         }
     }
-}
-
-fn percent_decode(s: &str) -> String {
-    url::form_urlencoded::parse(format!("x={s}").as_bytes())
-        .next()
-        .map(|(_, v)| v.into_owned())
-        .unwrap_or_else(|| s.to_string())
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -698,6 +692,16 @@ pub async fn detect_routes() -> DetectedRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_passwords_keep_plus_and_ampersand() {
+        // "+" only means a space in a web form, not in a proxy address.
+        let up = Upstream::from_proxy_url("socks5://me:a+b&c%25@10.64.0.1:1080").unwrap();
+        assert!(
+            matches!(&up, Upstream::Socks5 { pass: Some(p), .. } if p == "a+b&c%"),
+            "{up:?}"
+        );
+    }
 
     #[test]
     fn parses_proxy_urls() {

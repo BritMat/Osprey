@@ -105,7 +105,7 @@ fn filename_from_disposition(v: &str) -> Option<String> {
         if let Some(rest) = part.strip_prefix("filename*=") {
             // RFC 5987: UTF-8''name%20here
             let encoded = rest.split("''").nth(1).unwrap_or(rest);
-            let decoded = percent_decode(encoded.trim_matches('"'));
+            let decoded = crate::percent_decode(encoded.trim_matches('"'));
             if !decoded.is_empty() {
                 return Some(decoded);
             }
@@ -125,31 +125,28 @@ fn filename_from_disposition(v: &str) -> Option<String> {
 pub(crate) fn filename_from_url(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     let last = parsed.path_segments()?.rev().find(|s| !s.is_empty())?;
-    let name = percent_decode(last);
+    let name = crate::percent_decode(last);
     (!name.is_empty()).then_some(name)
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(b);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_percent_signs_in_names_do_not_crash() {
+        // Servers choose these names, so nothing in them may stop the app.
+        for (given, want) in [
+            ("a%20b.mp4", "a b.mp4"),
+            ("100%€.mp4", "100%€.mp4"),
+            ("%a€.mp4", "%a€.mp4"),
+            ("50%", "50%"),
+            ("%+5x.mp4", "%+5x.mp4"),
+        ] {
+            let got = filename_from_disposition(&format!("attachment; filename*=UTF-8''{given}"));
+            assert_eq!(got.as_deref(), Some(want), "{given}");
+        }
+    }
 
     #[test]
     fn playlists_are_known_by_their_bytes() {

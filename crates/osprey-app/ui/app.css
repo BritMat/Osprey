@@ -32,9 +32,6 @@
   --raise-hi: inset 0 1px 0 rgba(255,255,255,.16), 0 2px 4px rgba(0,0,0,.45), 0 18px 36px -10px rgba(0,0,0,.7);
   --press: inset 0 2px 5px rgba(0,0,0,.5);
   --glow: 0 0 18px rgba(34,227,196,.45);
-  /* Not used: the side panel sits beside the page, over a still
-     background, so a blur there costs drawing work and shows nothing. */
-  --blur: blur(18px) saturate(140%);
   --font: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", "Cantarell", "Ubuntu", sans-serif;
   --mono: "Cascadia Code", "SF Mono", Consolas, "JetBrains Mono", ui-monospace, monospace;
   --ease: cubic-bezier(.2,.8,.2,1);
@@ -51,8 +48,8 @@
 :root[data-theme="ember"] { --teal: #ffb547; --sky: #ff6b7a; --amber: #22e3c4; --glow: 0 0 18px rgba(255,157,46,.45); --on-accent: #2a1200; }
 :root[data-theme="aurora"] { --teal: #7cf29a; --sky: #a78bfa; --glow: 0 0 18px rgba(124,242,154,.4); --on-accent: #0d2414; }
 :root[data-theme="slate"] { --abyss:#0c0d10; --deep:#15171c; --shelf:#1d2027; --shelf-2:#272b34; --teal:#9fb4d8; --sky:#d5deee; --glow: none; --on-accent: #12151b; }
-/* "Reduce effects": no blur, no animation, flat shadows */
-:root.calm { --blur: none; --raise: inset 0 0 0 1px var(--line); --raise-hi: inset 0 0 0 1px var(--line-strong); --glow: none; }
+/* "Reduce effects": no animation, flat shadows */
+:root.calm { --raise: inset 0 0 0 1px var(--line); --raise-hi: inset 0 0 0 1px var(--line-strong); --glow: none; }
 :root.calm *, :root.calm *::before, :root.calm *::after { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
@@ -215,7 +212,6 @@ input.sw:disabled { opacity: .4; cursor: default; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .tag { font: 700 9.5px/1.5 var(--mono); letter-spacing: .06em; padding: 0 6px; border-radius: 5px; color: var(--on-accent); background: var(--accent); text-transform: uppercase; }
 .tag.audio { background: var(--hot); color: #3a1d00; }
-.tag.dim { background: rgba(255,255,255,.12); color: var(--muted); }
 .rows { margin-top: 9px; border-radius: 10px; overflow: hidden; background: rgba(0,0,0,.28); box-shadow: inset 0 1px 3px rgba(0,0,0,.5); }
 .row { display: grid; grid-template-columns: 54px 1fr auto 30px 30px; align-items: center; gap: 6px; padding: 5px 6px 5px 10px; }
 .row + .row { border-top: 1px solid rgba(255,255,255,.05); }

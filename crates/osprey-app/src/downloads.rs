@@ -163,8 +163,6 @@ impl Manager {
     }
 }
 
-/// Network trouble is worth another try. A refusal (403, 404), DRM or a
-/// broken stream is not.
 /// Whether a status note still matters once a download is finished.
 fn worth_keeping(note: &str) -> bool {
     ["could not", "gaps", "not found", "separate", "raw"]
@@ -172,6 +170,8 @@ fn worth_keeping(note: &str) -> bool {
         .any(|w| note.contains(w))
 }
 
+/// Network trouble is worth another try. A refusal (403, 404), DRM or a
+/// broken stream is not.
 fn worth_retrying(e: &osprey_core::Error) -> bool {
     match e {
         osprey_core::Error::Http(_) | osprey_core::Error::Io(_) => true,

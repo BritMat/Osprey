@@ -7,6 +7,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[lib]
+# No code examples in the docs, so nothing to run there.
+doctest = false
+
 [dependencies]
 tokio.workspace = true
 reqwest.workspace = true

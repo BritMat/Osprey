@@ -1,6 +1,6 @@
 //! Progress reporting. The engine never prints anything itself. It sends
-//! events to a callback so the CLI, a Tauri UI or BM Aegis can show them
-//! however they like.
+//! events to a callback, so the command line and the browser can each show
+//! them their own way.
 
 use std::sync::Arc;
 

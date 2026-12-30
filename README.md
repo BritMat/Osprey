@@ -4,7 +4,7 @@ A cross platform media grabber for Windows, macOS and Linux, inspired by 1DM+ on
 
 It finds the media on a page, downloads it fast over several connections, and when a video arrives in hundreds of small pieces (HLS or DASH streams) it fetches every piece, decrypts the ones that use standard AES-128, puts them back in order and merges video and audio into one normal MP4. It can then convert the result to other formats.
 
-The engine is a plain Rust library (`osprey-core`) with no UI, so the same code can power the command line tool today, a desktop app next, and BM Aegis later.
+The engine is a plain Rust library (`osprey-core`) with no UI, so the command line tool and the browser share the same code.
 
 ## Principles
 
@@ -69,8 +69,8 @@ Every action writes a log to the `logs` folder. When something fails, `dev.bat` 
 ### Any system
 
 ```sh
-git clone https://github.com/BritMat/bm-osprey
-cd bm-osprey
+git clone https://github.com/BritMat/Osprey
+cd Osprey
 cargo build --release
 ```
 
@@ -293,12 +293,12 @@ python3 scripts/dev_server.py test-stream 8765
 osprey get http://127.0.0.1:8765/master.m3u8
 ```
 
-## Using it from BM Aegis
+## Using the engine in another app
 
 Add the engine as a dependency and call it from a Tauri command:
 
 ```toml
-osprey-core = { git = "https://github.com/BritMat/bm-osprey" }
+osprey-core = { git = "https://github.com/BritMat/Osprey" }
 ```
 
 ```rust
