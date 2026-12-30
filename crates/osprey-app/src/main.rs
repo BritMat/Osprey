@@ -75,6 +75,10 @@ struct Tab {
     media: usize,
     #[serde(skip)]
     last_active: Instant,
+    /// The page that loaded last. `url` is already the next one from the
+    /// moment an address is typed.
+    #[serde(skip)]
+    page: String,
     /// The script version this tab's web view was built with.
     #[serde(skip)]
     script_gen: u64,
@@ -402,6 +406,7 @@ fn restore_session(app: &AppHandle) -> bool {
                     sleeping: true,
                     media: 0,
                     last_active: Instant::now(),
+                    page: String::new(),
                     script_gen: 0,
                 },
             );
@@ -728,16 +733,21 @@ fn on_page_load(app: &AppHandle, id: u32, event: PageLoadEvent, u: &Url) {
             return;
         };
         let shown = display_url(u);
-        let changed = t.url != shown;
-        t.url = shown;
         t.loading = event == PageLoadEvent::Started;
+        // Only the start says a page is new. Leaving a page that is still
+        // loading ends it with the next page's address already on it.
+        let new_page = t.loading && t.page != shown;
+        if new_page {
+            t.page.clone_from(&shown);
+        }
+        t.url = shown;
         if is_internal(u) {
             t.title = "New tab".into();
         }
-        event == PageLoadEvent::Started && changed
+        new_page
     };
     if new_page {
-        st.media.clear_tab(id);
+        st.media.new_page(id, u.as_str());
         media::emit_media(app, id);
     }
     if event == PageLoadEvent::Finished && matches!(u.scheme(), "http" | "https") {
@@ -835,6 +845,7 @@ fn create_tab(app: &AppHandle, url: Option<String>, private: bool) -> Res<u32> {
                 sleeping: false,
                 media: 0,
                 last_active: Instant::now(),
+                page: String::new(),
                 script_gen: 0,
             },
         );
