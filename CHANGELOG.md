@@ -27,6 +27,8 @@
   readable contrast on the screens that were checked.
 - The Media panel no longer lists media from the page before. It did when
   you typed an address, and when you left a page that was still loading.
+- `osprey text` can no longer be used by a page to send codes to your
+  terminal, and long addresses in its list stay on one line.
 - VPN proxy passwords with `+` or `&` in them work.
 
 ### Solid ground

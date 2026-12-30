@@ -20,6 +20,13 @@ Fixed on 7 Dec 2026, by updating to the patched versions:
 | `pin-project-lite` | 0.2.17 | 0.2.19 | The old version was yanked |
 | `indicatif` | 0.17 | 0.18 | Drops `number_prefix`, which is unmaintained (RUSTSEC-2025-0119) |
 
+Fixed on 30 Dec 2026:
+
+| Crate | Was | Now | Problem |
+|---|---|---|---|
+| `html2text` | 0.17.4 | 0.17.5 | A link on a page could carry terminal codes into the output (RUSTSEC-2026-0736). It worked in `osprey text`, when the code was written as an HTML entity. The new version also encodes every address a second time, so `textmode::to_text` takes that off again. Everything the command line tool prints from a site now goes through `without_controls` |
+| `serde` | 1.0.229 | 1.0.230 | The old version was yanked |
+
 Warnings that stay, because they come from crates BM Osprey does not
 choose itself:
 

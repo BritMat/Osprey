@@ -800,7 +800,7 @@ fn parse_rate(v: &str) -> Option<f64> {
     match v.split_once('/') {
         Some((a, b)) => {
             let (a, b): (f64, f64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-            (b > 0.0).then(|| a / b)
+            (b > 0.0).then_some(a / b)
         }
         None => v.trim().parse().ok(),
     }
