@@ -99,13 +99,15 @@ pub const LIST: &[Outside] = &[
 ];
 
 /// Addresses the code names that are never contacted outside the computer:
-/// the app's own local pages, and the self-test, which sends its requests
-/// into a gateway that blocks them or has no way out.
+/// the app's own local pages, the self-test, which sends its requests into a
+/// gateway that blocks them or has no way out, and `shortcut.invalid`, how the
+/// private new tab page passes on a shortcut. The app stops that one itself.
 pub const NOT_CONTACTED: &[&str] = &[
     "127.0.0.1",
     "localhost",
     "tauri.localhost",
     "ospreytext.localhost",
+    "shortcut.invalid",
     "example.com",
     "pubads.g.doubleclick.net",
     "site",

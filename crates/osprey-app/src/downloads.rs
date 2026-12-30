@@ -654,8 +654,12 @@ impl Manager {
     /// at most, and nothing at all when nothing runs.
     pub fn spawn_emitter(self: &Arc<Self>, app: AppHandle) {
         const TICK: Duration = Duration::from_millis(500);
+        // So a crash or a power cut does not take the numbers back to 0.
+        // The half files keep their own notes every second.
+        const SAVE: Duration = Duration::from_secs(15);
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
+            let mut saved = Instant::now();
             loop {
                 let changed = me.changed.swap(false, Ordering::Relaxed);
                 let running: Vec<Numbers> = {
@@ -672,9 +676,12 @@ impl Manager {
                 };
                 if changed {
                     emit_ui(&app, "downloads", me.snapshot());
-                    me.save();
                 } else if !running.is_empty() {
                     emit_ui(&app, "download-numbers", running.clone());
+                }
+                if changed || (!running.is_empty() && saved.elapsed() > SAVE) {
+                    me.save();
+                    saved = Instant::now();
                 }
                 if changed || !running.is_empty() {
                     tokio::time::sleep(TICK).await;

@@ -184,6 +184,13 @@
   // 4. Browser shortcuts while the page has focus. Only real key presses
   //    count, so a page cannot fake them.
   if (TOP) {
+    // The app takes no calls from a data: page, which the private new tab
+    // page is. That one asks by going to an address that cannot exist. The
+    // app sees it and stays on the page (see on_navigation in main.rs).
+    var shortcut = function (action) {
+      if (location.protocol === 'data:') location.href = 'https://shortcut.invalid/' + action;
+      else invoke('tab_shortcut', { action: action }).catch(function () {});
+    };
     window.addEventListener('keydown', function (e) {
       if (!e.isTrusted) return;
       var mod = e.ctrlKey || e.metaKey;
@@ -197,7 +204,7 @@
       else if (mod && key === 'tab') action = e.shiftKey ? 'prev_tab' : 'next_tab';
       if (action) {
         e.preventDefault();
-        invoke('tab_shortcut', { action: action }).catch(function () {});
+        shortcut(action);
       }
     }, true);
     // Many sites have a Ctrl+K of their own. Theirs wins: this waits until
@@ -205,7 +212,7 @@
     window.addEventListener('keydown', function (e) {
       if (!e.isTrusted || !(e.ctrlKey || e.metaKey) || e.shiftKey || (e.key || '').toLowerCase() !== 'k') return;
       setTimeout(function () {
-        if (!e.defaultPrevented) invoke('tab_shortcut', { action: 'quick' }).catch(function () {});
+        if (!e.defaultPrevented) shortcut('quick');
       }, 0);
     });
   }

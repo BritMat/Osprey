@@ -58,14 +58,16 @@ impl PartMap {
         }
     }
 
-    /// One digit per cell: 0 is empty, 9 is full.
+    /// One digit per cell: 0 is empty, 9 is full. The parts of a download
+    /// do not end where the cells do, so a cell counts as full when all but
+    /// a hundredth of it is here. A single byte would dim it otherwise.
     pub fn digits(&self) -> String {
         (0..self.have.len())
             .map(|c| {
                 let size = self.start(c + 1) - self.start(c);
                 match self.have[c] {
                     0 => '0',
-                    h if h >= size => '9',
+                    h if h as u128 * 100 >= size as u128 * 99 => '9',
                     h => (b'1' + (h as u128 * 8 / size as u128).min(7) as u8) as char,
                 }
             })
@@ -96,8 +98,9 @@ mod tests {
         assert_eq!(m.digits(), "0".repeat(96));
         m.add(0, 1000, None);
         m.add(95_500, 500, None);
+        m.add(1000, 995, None);
         let d = m.digits();
-        assert_eq!((&d[..2], &d[95..]), ("90", "5"));
+        assert_eq!((&d[..3], &d[95..]), ("990", "5"));
         m.add(0, 96_000, None);
         assert_eq!(m.digits(), "9".repeat(96));
     }

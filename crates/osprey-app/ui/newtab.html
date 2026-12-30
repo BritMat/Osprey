@@ -36,6 +36,9 @@
   .note b { color: var(--text); font-weight: 600; }
   .keys { position: fixed; bottom: 22px; left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 26px; color: var(--muted); font-size: 13px; }
   kbd { font: 600 12px/1 "Segoe UI", system-ui, sans-serif; color: var(--text); margin-right: 6px; }
+  /* A short page, as with the quick bar open: the horizon comes up, so the
+     words stay above it, and the name and the bird make room. */
+  @media (max-height: 560px), (min-aspect-ratio: 14/5) { main { padding-top: 6vh; } h1, .scene path:last-child { display: none; } .note { margin-top: 12px; } }
   .if-private { display: none; }
   [data-theme="private"] .if-private { display: block; }
   [data-theme="private"] .if-normal { display: none; }

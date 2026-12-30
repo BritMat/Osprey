@@ -292,6 +292,21 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.close();
   }
 
+  // The quick bar makes the page short, which lifts the horizon.
+  {
+    const page = await browser.newPage();
+    const touching = [];
+    for (const [width, height] of [[1280, 734], [1280, 470], [1920, 700], [1920, 600], [1000, 420], [3440, 1300]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(ui.replace('index.html', 'newtab.html') + '#theme=private');
+      const v = await page.evaluate(() => ({ words: document.querySelector('.if-private').getBoundingClientRect().bottom, sun: document.querySelector('.scene path').getBoundingClientRect().top }));
+      if (!(v.words > 0 && v.words < v.sun)) touching.push({ width, height, ...v });
+      if (height === 470) await page.screenshot({ path: path.join(out, 'newtab-short.png') });
+    }
+    check('the words on the new tab page stay above the sun at every size', touching.length === 0, touching);
+    await page.close();
+  }
+
   // ---- accessibility, on every screen in every theme ----
   {
     const screens = {

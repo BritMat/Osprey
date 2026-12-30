@@ -667,8 +667,33 @@ fn open_webview(app: &AppHandle, id: u32, target: WebviewUrl, private: bool) -> 
     Ok(())
 }
 
+/// The shortcut the private new tab page asks for. It is a `data:` page, and
+/// Tauri takes no calls from those, so `sniffer.js` goes to an address that
+/// cannot exist instead. `shown` is what the tab shows now, empty for the
+/// app's own pages: from any other page this is an ordinary address.
+fn start_page_shortcut<'a>(shown: &str, u: &'a Url) -> Option<&'a str> {
+    let ours = shown.is_empty() && u.host_str() == Some("shortcut.invalid");
+    ours.then(|| u.path().trim_start_matches('/'))
+}
+
 fn on_navigation(app: &AppHandle, id: u32, u: &Url) -> bool {
     let st = app.state::<AppState>();
+    let shown = st
+        .tabs
+        .lock()
+        .expect("tabs")
+        .map
+        .get(&id)
+        .map(|t| t.url.clone());
+    if let Some(action) = shown.and_then(|s| start_page_shortcut(&s, u)) {
+        // Not from inside this event: closing the tab here would remove the
+        // web view that is still asking.
+        let (app, action) = (app.clone(), action.to_string());
+        tauri::async_runtime::spawn(async move {
+            let _ = shortcut(&app, id, &action);
+        });
+        return false;
+    }
     st.scripts.new_page(id);
     scripts::emit_scripts(app);
     let handle = app.clone();
@@ -1931,9 +1956,13 @@ async fn clear_browsing_data(app: AppHandle) -> Res<()> {
 
 #[tauri::command]
 async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<()> {
-    let Some(id) = id_of(webview.label()) else {
-        return Ok(());
-    };
+    match id_of(webview.label()) {
+        Some(id) => shortcut(&app, id, &action),
+        None => Ok(()),
+    }
+}
+
+fn shortcut(app: &AppHandle, id: u32, action: &str) -> Res<()> {
     let st = app.state::<AppState>();
     // A page could call this itself. Allow a human pace only.
     {
@@ -1951,14 +1980,14 @@ async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<(
         .map
         .get(&id)
         .is_some_and(|t| t.private);
-    match action.as_str() {
+    match action {
         "new_tab" => {
-            create_tab(&app, None, private)?;
+            create_tab(app, None, private)?;
         }
         "new_private_tab" => {
-            create_tab(&app, None, true)?;
+            create_tab(app, None, true)?;
         }
-        "close_tab" => close_tab(&app, id),
+        "close_tab" => close_tab(app, id),
         "focus_address" | "quick" => {
             if let Some(ui) = app.get_webview("ui") {
                 let _ = ui.set_focus();
@@ -1968,9 +1997,9 @@ async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<(
             } else {
                 "focus-address"
             };
-            emit_ui(&app, event, ());
+            emit_ui(app, event, ());
         }
-        "downloads" => emit_ui(&app, "toggle-panel", "downloads"),
+        "downloads" => emit_ui(app, "toggle-panel", "downloads"),
         "next_tab" | "prev_tab" => {
             let next = {
                 let tabs = st.tabs.lock().expect("tabs");
@@ -1985,7 +2014,7 @@ async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<(
                 })
             };
             if let Some(n) = next {
-                activate(&app, n);
+                activate(app, n);
             }
         }
         _ => {}
@@ -2433,6 +2462,15 @@ mod tests {
         assert!(u.as_str().contains("data-theme=%22private%22"));
         // Tauri rewrites data: pages unescaped, so a hash sign would cut it short.
         assert!(!NEWTAB_HTML.contains('#'));
+    }
+
+    #[test]
+    fn only_the_start_page_asks_for_shortcuts_by_address() {
+        let u = Url::parse("https://shortcut.invalid/quick").unwrap();
+        assert_eq!(start_page_shortcut("", &u), Some("quick"));
+        assert_eq!(start_page_shortcut("https://example.com/", &u), None);
+        let other = Url::parse("https://example.com/quick").unwrap();
+        assert_eq!(start_page_shortcut("", &other), None);
     }
 
     #[test]
