@@ -337,8 +337,10 @@ Idle:
 
 - [ ] No timers, polling or animation when nothing is happening, checked
       with the idle CPU number. 1DM+ makes the same promise on Android
-- [ ] The new tab page used 3.5 % CPU when idle in the 0.4 baseline, a
-      plain page 0.1 %. Likely its blinking cursor, not checked yet
+- [ ] The new tab page uses 4 % CPU when idle on a machine with no
+      graphics card, a plain page 0.1 %. It is the blinking cursor in the
+      search box (measured, see `docs/performance.md`). Measure it on
+      Windows first, it may cost nothing there
 
 Done when start time, memory and idle CPU are lower than in 0.4, and
 download speed is at least that of aria2 on the local test server.

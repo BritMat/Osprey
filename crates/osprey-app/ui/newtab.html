@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>New tab</title>
 <style>
-  /* An evening sea, drawn once: nothing on this page moves, so an open new
-     tab costs nothing. The private page is made from this same file (see
+  /* An evening sea, drawn once: only the cursor in the search box moves.
+     Nothing here is position: fixed, since WebKit repaints twice as much
+     for each blink then. The private page is made from this same file (see
      private_new_tab_url in main.rs). It travels inside an address, where a
      hash sign would cut it short, so there is none in here: colours are
      written as rgb(), and the scene uses no gradients that go by a name. */
@@ -20,8 +21,9 @@
   [data-theme="slate"] { --accent: rgb(159,180,216); --sky: rgb(12,13,16), rgb(23,25,31) 34%, rgb(48,53,64) 54%, rgb(92,98,110) 63%, rgb(168,170,176) 68%; --sun: 226,228,232; --sea: rgb(70,75,86), rgb(34,37,45) 12%, rgb(15,16,20) 62%, rgb(11,12,15); --far: rgb(52,57,68); --mid: rgb(33,36,44); --near: rgb(15,16,20); }
   [data-theme="private"] { --accent: rgb(178,154,252); --sky: rgb(9,7,19), rgb(20,15,42) 34%, rgb(42,34,80) 54%, rgb(74,66,116) 63%, rgb(132,120,168) 68%; --sun: 214,206,246; --sea: rgb(58,50,96), rgb(28,22,56) 12%, rgb(12,9,26) 62%, rgb(9,7,19); --far: rgb(48,40,86); --mid: rgb(28,22,56); --near: rgb(11,8,24); }
   html, body { margin: 0; height: 100%; overflow: hidden; background: rgb(6,11,24); color: var(--text); font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", -apple-system, "Cantarell", "Ubuntu", sans-serif; }
+  body { position: relative; }
   /* The horizon sits at 68% of the scene in both the backgrounds and the drawing. */
-  .scene { position: fixed; bottom: -1px; left: 50%; width: max(100vw, 177.8vh); aspect-ratio: 16 / 9; transform: translateX(-50%);
+  .scene { position: absolute; bottom: -1px; left: 50%; width: max(100vw, 177.8vh); aspect-ratio: 16 / 9; transform: translateX(-50%);
     background: radial-gradient(30% 52% at 35% 100%, rgba(var(--sun),.62), rgba(var(--sun),.2) 38%, rgba(var(--sun),0)) no-repeat 0 0 / 100% 68%, linear-gradient(var(--sea)) no-repeat 0 100% / 100% 32%, linear-gradient(var(--sky)) no-repeat 0 0 / 100% 100%; }
   .scene svg { display: block; width: 100%; height: 100%; }
   main { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; padding: 15vh 24px 0; box-sizing: border-box; }
@@ -34,7 +36,7 @@
   input:focus { box-shadow: inset 0 0 0 2px var(--accent), 0 18px 40px -20px rgba(0,0,0,.8); }
   .note { max-width: 56ch; margin: 18px 0 0; text-align: center; color: var(--muted); font-size: 14px; }
   .note b { color: var(--text); font-weight: 600; }
-  .keys { position: fixed; bottom: 22px; left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 26px; color: var(--muted); font-size: 13px; }
+  .keys { position: absolute; bottom: 22px; left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 26px; color: var(--muted); font-size: 13px; }
   kbd { font: 600 12px/1 "Segoe UI", system-ui, sans-serif; color: var(--text); margin-right: 6px; }
   /* A short page, as with the quick bar open: the horizon comes up, so the
      words stay above it, and the name and the bird make room. */

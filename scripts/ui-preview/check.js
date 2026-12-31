@@ -287,8 +287,8 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.goto(ui.replace('index.html', 'newtab.html') + '#theme=' + theme + '&se=' + encodeURIComponent('https://www.startpage.com/sp/search?query=%s') + '&name=Startpage');
     await page.waitForTimeout(100);
     await page.screenshot({ path: path.join(out, `newtab-${theme}.png`) });
-    const v = await page.evaluate(() => ({ hint: document.getElementById('q').placeholder, focus: document.activeElement.id, moving: document.getAnimations().length, scroll: document.documentElement.scrollHeight > innerHeight }));
-    check(`the new tab page is ready and still (${theme})`, /^Search with Startpage/.test(v.hint) && v.focus === 'q' && v.moving === 0 && !v.scroll, v);
+    const v = await page.evaluate(() => ({ hint: document.getElementById('q').placeholder, focus: document.activeElement.id, moving: document.getAnimations().length, scroll: document.documentElement.scrollHeight > innerHeight, fixed: [...document.querySelectorAll('*')].filter((e) => getComputedStyle(e).position === 'fixed').length }));
+    check(`the new tab page is ready and still (${theme})`, /^Search with Startpage/.test(v.hint) && v.focus === 'q' && v.moving === 0 && !v.scroll && v.fixed === 0, v);
     await page.close();
   }
 

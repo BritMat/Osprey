@@ -73,6 +73,15 @@ Done:
   - The words on the new tab page met the horizon with the quick bar open.
   - The part map showed full cells as half empty, and after a kill the
     list remembered 0%.
+  - The new tab page used 9 % CPU when idle, twice the old one. The cause
+    was `position: fixed` (`newtab.html`). It is back at 4 %, and
+    `check.js` guards it.
+- `osprey text` let a page send codes to the terminal (RUSTSEC-2026-0736),
+  fixed with the update of html2text and `textmode::without_controls`.
+- Measured old and new on the same machine: start time, download speed and
+  idle CPU are level, memory is 2 to 7 MB higher (`docs/performance.md`).
+- A last scan for leftovers (slopscan, cargo shear, unused styles, ids,
+  functions and commands in the interface) found nothing to remove.
 
 Not tried: anything on Windows or macOS (CI compiles and tests both), a
 real site, DASH over a restart in the app (only in tests), a screen reader.
