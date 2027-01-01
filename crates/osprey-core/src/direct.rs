@@ -153,6 +153,19 @@ async fn save_state(state_path: &Path, state: &State) -> Result<()> {
     Ok(())
 }
 
+/// Stops a download's own tasks when the download is dropped, which is how
+/// a pause stops it. Spawned tasks do not end with the future that spawned
+/// them, so without this a paused download carried on in the background.
+struct TaskGuard(Vec<tokio::task::AbortHandle>);
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
 async fn segmented(
     clients: &Clients,
     url: &str,
@@ -192,19 +205,27 @@ async fn segmented(
     let state = Arc::new(Mutex::new(state));
 
     // Writes the state file once a second so a crash loses at most a
-    // second of progress.
+    // second of progress. It is stopped with a message, not aborted, so a
+    // save it has started always ends before the last one below. An
+    // aborted save could still rename its file afterwards, and take the
+    // last save's file away from under it.
+    let (stop_saver, mut saver_stopped) = tokio::sync::oneshot::channel::<()>();
     let saver = {
         let state = state.clone();
         let state_path = state_path.to_path_buf();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = &mut saver_stopped => break,
+                }
                 let snapshot = state.lock().expect("state lock").clone();
                 let _ = save_state(&state_path, &snapshot).await;
             }
         })
     };
+    let mut own_tasks = TaskGuard(vec![saver.abort_handle()]);
 
     let count = state.lock().expect("state lock").parts.len();
     let mut tasks = Vec::new();
@@ -212,7 +233,7 @@ async fn segmented(
         if state.lock().expect("state lock").parts[idx].is_complete() {
             continue;
         }
-        tasks.push(tokio::spawn(fetch_part(
+        let task = tokio::spawn(fetch_part(
             clients.pick(idx).clone(),
             url.to_string(),
             part_path.to_path_buf(),
@@ -221,7 +242,9 @@ async fn segmented(
             opts.retries,
             progress.clone(),
             opts.limit.clone(),
-        )));
+        ));
+        own_tasks.0.push(task.abort_handle());
+        tasks.push(task);
     }
 
     let mut first_error = None;
@@ -235,7 +258,9 @@ async fn segmented(
         }
     }
 
-    saver.abort();
+    let _ = stop_saver.send(());
+    let _ = saver.await;
+    drop(own_tasks);
     let snapshot = state.lock().expect("state lock").clone();
     save_state(state_path, &snapshot).await?;
     if let Some(e) = first_error {

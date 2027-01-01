@@ -27,7 +27,7 @@ async function open(browser, size, opts = {}) {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.addInitScript(mock);
-  await page.goto(ui);
+  await page.goto(ui + (opts.query || ''));
   await page.waitForTimeout(150);
   return { page, errors };
 }
@@ -72,6 +72,91 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.click('#settings-nav [data-sec="appearance"]');
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(out, 'settings-ember.png') });
+    await page.click('#settings-nav [data-sec="about"]');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(out, 'settings-about.png') });
+    const outside = await page.$$eval('#outside-list .opt strong', (n) => n.map((x) => x.textContent));
+    check('About lists every address the app contacts by itself', outside.length === 3 && outside[0] === 'github.com', outside);
+    await page.close();
+  }
+
+  // ---- yt-dlp and Deno: asked first, progress shown ----
+  {
+    const plain = await open(browser, { width: 1280, height: 800 });
+    await plain.page.click('#media-btn');
+    await plain.page.waitForTimeout(150);
+    check('no tools notice once the tools are in', await plain.page.locator('#tools-note').isHidden());
+    await plain.page.close();
+
+    const { page, errors } = await open(browser, { width: 1280, height: 800 }, { query: '?tools=ask' });
+    await page.click('#media-btn');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(out, 'media-tools-ask.png') });
+    const asked = await page.locator('#tools-note [data-tools]').count();
+    await page.click('#tools-note [data-tools="yes"]');
+    await page.waitForTimeout(100);
+    const answer = await page.evaluate(() => window.__osprey.calls.filter((c) => c.cmd === 'tools_choose').map((c) => c.args.yes));
+    check('the Media panel asks before getting the tools, and Get them says yes', asked === 2 && answer.join() === 'true' && await page.locator('#tools-note').isHidden(), { asked, answer });
+    await page.close();
+
+    const f = await open(browser, { width: 1280, height: 800 }, { query: '?tools=fetching' });
+    await f.page.click('#media-btn');
+    await f.page.waitForTimeout(150);
+    await f.page.screenshot({ path: path.join(out, 'media-tools-fetching.png') });
+    const text = await f.page.locator('#tools-note strong').textContent();
+    check('a tools download shows its progress', text === 'Getting yt-dlp: 12 of 34 MB' && errors.length === 0, { text, errors });
+    await f.page.close();
+  }
+
+  // ---- privacy signal and search engine ----
+  {
+    const { page, errors } = await open(browser, { width: 1280, height: 800 });
+    await page.click('#route-pill');
+    await page.waitForTimeout(150);
+    const gpcOn = await page.locator('#gpc').isChecked();
+    await page.locator('#gpc').click();
+    await page.waitForTimeout(80);
+    const sentGpc = await page.evaluate(() => window.__osprey.calls.filter((c) => c.cmd === 'prefs_set').map((c) => c.args.prefs.gpc));
+    check('the privacy signal is on by default and its switch is sent', gpcOn && sentGpc.join() === 'false', { gpcOn, sentGpc });
+
+    const engines = await page.$$eval('#search-engine option', (o) => o.map((x) => x.value));
+    await page.selectOption('#search-engine', 'startpage');
+    await page.waitForTimeout(80);
+    await page.selectOption('#search-engine', 'custom');
+    await page.waitForTimeout(80);
+    const boxShown = await page.locator('#search-own').isVisible();
+    await page.fill('#search-custom', 'https://search.example/?q=');
+    await page.click('#search-custom-go');
+    await page.waitForTimeout(80);
+    const refusal = await page.locator('#search-custom-note').textContent();
+    await page.fill('#search-custom', 'https://search.example/?q=%s');
+    await page.press('#search-custom', 'Enter');
+    await page.waitForTimeout(80);
+    await page.locator('#search-own').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(out, 'network-search.png') });
+    const net = await page.evaluate(() => window.__osprey.net);
+    check('the search engine can be picked, and an own address is checked before it is kept',
+      engines.join() === 'duckduckgo,startpage,brave,mojeek,custom' && boxShown && /%s/.test(refusal) &&
+      net.search === 'custom' && net.search_custom === 'https://search.example/?q=%s' &&
+      await page.locator('#search-engine').inputValue() === 'custom' && errors.length === 0,
+      { engines, boxShown, refusal, search: net.search, custom: net.search_custom, errors });
+
+    await page.selectOption('#dns-provider', 'own');
+    await page.waitForTimeout(80);
+    const ownShown = await page.locator('#dns-own').isVisible();
+    await page.fill('#dns-own', 'http://dns.example.com/dns-query');
+    await page.press('#dns-own', 'Enter');
+    await page.waitForTimeout(80);
+    const dnsRefusal = await page.locator('#net-status').textContent();
+    await page.fill('#dns-own', 'https://dns.example.com/dns-query');
+    await page.press('#dns-own', 'Enter');
+    await page.waitForTimeout(80);
+    const mode = await page.evaluate(() => window.__osprey.net.mode);
+    await page.locator('#dns-own').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(out, 'network-own-dns.png') });
+    check('a DNS server of your own can be typed, and http is refused',
+      ownShown && /https/.test(dnsRefusal) && mode.provider === 'https://dns.example.com/dns-query' && errors.length === 0,
+      { ownShown, dnsRefusal, mode, errors });
     await page.close();
   }
 

@@ -12,8 +12,10 @@ rem    dev test         run all tests
 rem    dev full         everything: setup check, format, lint, tests, release build
 rem    dev run ARGS     build if needed, then run osprey with ARGS
 rem    dev browser      build if needed, then open the BM Osprey browser
-rem    dev page URL [S] open a page for S seconds (default 30), play it and
-rem                     write what was found to logs\probe-latest.json
+rem    dev page URL [S] [Q]  open a page for S seconds (default 30), play it
+rem                     and write what was found to logs\probe-latest.json.
+rem                     With Q, also preview and save the quality of that
+rem                     height (0 = the best one), like the panel's buttons
 rem                     example: dev run get "https://site.example/video.m3u8"
 rem    dev report       run every check and pack the results into a zip
 rem                     to upload to Claude (RUN-CHECKS.bat does this)
@@ -91,9 +93,11 @@ set "ACTION=%~1"
 if "%ACTION%"=="" goto menu
 set "PAGEURL="
 set "PAGEWAIT="
+set "PAGEFORMAT="
 if /i not "%ACTION%"=="page" goto not_page
 set "PAGEURL=%~2"
 set "PAGEWAIT=%~3"
+set "PAGEFORMAT=%~4"
 :not_page
 
 if /i not "%ACTION%"=="run" goto dispatch
@@ -268,7 +272,10 @@ call :step "Build release" cargo build --release
 if not exist "%BROWSER%" goto finish
 set "PROBEOUT=%LOGDIR%\probe-%STAMP%.json"
 echo   Opening the page for %PAGEWAIT% seconds. The window closes by itself.
-start "" /wait "%BROWSER%" --probe-page "%PAGEURL%" --probe-wait %PAGEWAIT% --probe-out "%PROBEOUT%"
+set "PROBEFORMAT="
+if defined PAGEFORMAT set "PROBEFORMAT=--probe-format %PAGEFORMAT%"
+if defined PAGEFORMAT echo   Then previewing and saving the %PAGEFORMAT%p quality, which can take a while.
+start "" /wait "%BROWSER%" --probe-page "%PAGEURL%" --probe-wait %PAGEWAIT% --probe-out "%PROBEOUT%" %PROBEFORMAT%
 if exist "%PROBEOUT%" goto page_report
 echo   No report was written. See %APPDATA%\bm-osprey\browser-crash.log
 set /a FAILS+=1
@@ -276,7 +283,7 @@ goto finish
 :page_report
 copy /y "%PROBEOUT%" "%LOGDIR%\probe-latest.json" >nul
 set "OSPREY_PROBE=%PROBEOUT%"
-powershell -NoProfile -Command "$r = Get-Content -Raw $env:OSPREY_PROBE | ConvertFrom-Json; $s = $r.summary; Write-Host ('  ' + $r.title); Write-Host ('  Reported ' + $s.reported + ', listed ' + $s.listed + ', dropped ' + $s.dropped + ', ads ' + $s.ad_filtered); foreach ($m in $r.listed) { $q = @($m.info.qualities).Count; Write-Host ('   ' + $m.kind + '  ' + $m.state + '  ' + $m.host + $(if ($q) { '  ' + $q + ' qualities' } else { '' })) }; foreach ($e in $r.events) { if ($e.what -eq 'dropped') { Write-Host ('   dropped: ' + $e.detail + '  ' + $e.url.Substring(0, [Math]::Min(80, $e.url.Length))) } }"
+powershell -NoProfile -Command "$r = Get-Content -Raw $env:OSPREY_PROBE | ConvertFrom-Json; $s = $r.summary; Write-Host ('  ' + $r.title); Write-Host ('  Reported ' + $s.reported + ', listed ' + $s.listed + ', dropped ' + $s.dropped + ', ads ' + $s.ad_filtered); foreach ($m in $r.listed) { $q = @($m.info.qualities).Count; Write-Host ('   ' + $m.kind + '  ' + $m.state + '  ' + $m.host + $(if ($q) { '  ' + $q + ' qualities' } else { '' })) }; foreach ($e in $r.events) { if ($e.what -eq 'dropped') { Write-Host ('   dropped: ' + $e.detail + '  ' + $e.url.Substring(0, [Math]::Min(80, $e.url.Length))) } }; $f = $r.format_test; if ($f) { Write-Host ('  Quality test: ' + $f.format); Write-Host ('   preview: ' + $f.preview); Write-Host ('   download: ' + $f.state + ' ' + $f.path + ' ' + $f.error) }"
 >>"%LOG%" type "%PROBEOUT%"
 echo   Full report: logs\probe-latest.json
 goto finish

@@ -80,7 +80,8 @@ pub struct ByteRange {
 
 impl ByteRange {
     pub fn header_value(&self) -> String {
-        format!("bytes={}-{}", self.offset, self.offset + self.length - 1)
+        let last = self.offset.saturating_add(self.length).saturating_sub(1);
+        format!("bytes={}-{last}", self.offset)
     }
 }
 
@@ -239,12 +240,23 @@ fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
             continue;
         } else {
             let uri = base.join(line)?;
-            let byte_range = range.take().map(|(length, offset)| {
-                let offset =
-                    offset.unwrap_or_else(|| last_end.get(uri.as_str()).copied().unwrap_or(0));
-                last_end.insert(uri.to_string(), offset + length);
-                ByteRange { length, offset }
-            });
+            let byte_range = match range.take() {
+                Some((length, offset)) => {
+                    let offset =
+                        offset.unwrap_or_else(|| last_end.get(uri.as_str()).copied().unwrap_or(0));
+                    let end = offset
+                        .checked_add(length)
+                        .filter(|_| length > 0)
+                        .ok_or_else(|| {
+                            Error::Parse(format!(
+                                "a byte range in the playlist makes no sense: {length}@{offset}"
+                            ))
+                        })?;
+                    last_end.insert(uri.to_string(), end);
+                    Some(ByteRange { length, offset })
+                }
+                None => None,
+            };
             out.segments.push(Segment {
                 uri,
                 duration: duration.take().unwrap_or(0.0),
@@ -253,7 +265,8 @@ fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
                 key: key.clone(),
                 map: map.clone(),
             });
-            sequence += 1;
+            // Only used for a piece's IV, where wrapping round is harmless.
+            sequence = sequence.wrapping_add(1);
         }
     }
 

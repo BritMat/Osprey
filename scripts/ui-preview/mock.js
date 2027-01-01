@@ -69,13 +69,29 @@
     stats: { blocked: 418, active: 6, bytes_down: 812 * 1048576, last_error: null },
     mode: { mode: 'secure_dns', provider: 'cloudflare' }, tor_found: null, warp_found: '127.0.0.1:40000',
     block_ads: true, always_private: false, download_style: 'natural', tor_circuits: 3, restore_tabs: true, speed_limit_kbps: 0,
+    gpc: true, search: 'duckduckgo', search_custom: null,
+    engines: [
+      { id: 'duckduckgo', name: 'DuckDuckGo', template: 'https://duckduckgo.com/?q=%s' },
+      { id: 'startpage', name: 'Startpage', template: 'https://www.startpage.com/sp/search?query=%s' },
+      { id: 'brave', name: 'Brave Search', template: 'https://search.brave.com/search?q=%s' },
+      { id: 'mojeek', name: 'Mojeek', template: 'https://www.mojeek.com/search?q=%s' },
+    ],
   };
   const settings = {
     version: '0.2.0', downloads_dir: 'C:\\Users\\you\\Downloads\\BM Osprey', parallel_downloads: 3, sleep_after_minutes: 20,
     engine_settings: true, hardware_acceleration: true, cache_mb: 250, cache_used: 84 * 1048576, restart_needed: false, block_ads: true,
     lists: [{ id: 'easylist', name: 'EasyList', have: true, saved: now - 86400, on: true }, { id: 'easyprivacy', name: 'EasyPrivacy', have: true, saved: now - 86400, on: true }, { id: 'ubo', name: 'uBlock filters', have: false, saved: null, on: false }],
     custom_rules: '! My rules\n||ads.example^', theme: 'sea', reduce_effects: false,
+    outside: [
+      { host: 'github.com', when: 'Only after you say yes to yt-dlp and Deno (the Media panel asks once), then at most once a day', why: 'Gets yt-dlp and Deno, and later their new versions' },
+      { host: 'easylist.to', when: 'When you press Update now under Ad and content filters', why: 'EasyList and EasyPrivacy, the ad and tracker lists' },
+      { host: 'duckduckgo.com', when: 'Only when you type a search into the address bar', why: 'The search engine for words that are not an address' },
+    ],
   };
+  // Answered and installed, so the Media panel shows no notice by default.
+  // ?tools=ask or ?tools=fetching shows the other states.
+  const toolsMode = new URLSearchParams(location.search).get('tools');
+  const tools = { choice: toolsMode ? (toolsMode === 'fetching' ? 'yes' : toolsMode) : 'yes', installed: !toolsMode, fetching: toolsMode === 'fetching' ? { tool: 'yt-dlp.exe', got: 12 * 1048576, total: 34 * 1048576 } : null, error: null };
   const scripts = {
     tab: 1, private: false, stale: false, asks: [], menus: [{ id: 'm1', instance: 'i1', name: 'X downloader', caption: 'Download all media' }],
     ran: [{ id: 's1', name: 'Bypass Link Redirects', error: null }],
@@ -94,9 +110,36 @@
       case 'plugin:event|listen': (handlers[a.event] ||= []).push(a.handler); return nextId++;
       case 'ui_ready': return { tabs: tabsView(), downloads, platform: 'windows', custom_frame: true, net, settings };
       case 'net_status': return net;
+      case 'net_set': {
+        // Like net_set in main.rs: a DNS server of your own must be https.
+        const m = { ...a.mode };
+        if (m.mode === 'secure_dns' && /:\/\//.test(m.provider) && !/^https:\/\/[^/?#]+(\/[^?#]*)?$/i.test(m.provider)) {
+          throw `'${m.provider}' must start with https://`;
+        }
+        net.mode = m;
+        net.key = m.mode;
+        return net;
+      }
+      case 'prefs_set': {
+        // The same checks as prefs_set in main.rs, for the search address.
+        const p = { ...a.prefs };
+        if (p.search_custom != null) {
+          const s = p.search_custom.trim();
+          if (s.split('%s').length !== 2) throw 'put %s once where the search words go';
+          if (!/^https?:\/\/[^/]/i.test(s)) throw 'use an http or https address';
+          if (s.includes('#')) throw 'leave out the part after #';
+          p.search_custom = s;
+          p.search = 'custom';
+        }
+        Object.assign(net, p);
+        return net;
+      }
       case 'settings_view': return settings;
       case 'scripts_view': return scripts;
       case 'tools_view': return { ytdlp: '2026.10.26', deno: 'deno 2.9.8', report: [] };
+      case 'tools_status': return tools;
+      case 'tools_choose': tools.choice = a.yes ? 'yes' : 'no'; return tools;
+      case 'tools_update': tools.choice = 'yes'; return { ytdlp: '2026.10.26', deno: 'deno 2.9.8', report: [] };
       case 'media_thumb': return a.url === 'thumb-1' ? thumb('#24508f', '#3a1c4d') : thumb('#0f6b5d', '#0b1730');
       case 'media_preview': return Promise.reject(new Error('Preview is not available in the mock'));
       case 'media_download': {

@@ -337,7 +337,7 @@ fn dash_info(url: &str, ct: Option<String>, m: &dash::Manifest) -> Verdict {
                 height: t.height,
                 bandwidth: t.bandwidth,
                 codecs: t.codecs.clone(),
-                est_size: size_of(t.bandwidth + with_sound),
+                est_size: size_of(t.bandwidth.saturating_add(with_sound)),
             }
         })
         .collect();

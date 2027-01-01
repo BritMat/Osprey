@@ -273,6 +273,105 @@ async fn fetch_counted(
     }
 }
 
+/// The start of a `Content-Range: bytes START-END/SIZE` answer.
+fn content_range_start(resp: &reqwest::Response) -> Option<u64> {
+    let value = resp.headers().get(reqwest::header::CONTENT_RANGE)?;
+    let rest = value.to_str().ok()?.trim().strip_prefix("bytes ")?;
+    rest.split('-').next()?.trim().parse().ok()
+}
+
+/// Fetches one piece into `part` as it arrives, carrying on from what is
+/// already there. A pause, a crash or a dropped connection then loses
+/// nothing that was fetched. The rest is only appended when the server
+/// sends exactly the bytes asked for. Otherwise the piece starts over.
+async fn fetch_to_file(
+    client: &reqwest::Client,
+    uri: &Url,
+    range: Option<parser::ByteRange>,
+    part: &Path,
+    retries: u32,
+    on_chunk: OnChunk<'_>,
+) -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut attempt = 0;
+    let mut started_over = false;
+    loop {
+        let mut have = fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+        if let Some(r) = range {
+            if have == r.length {
+                return Ok(());
+            }
+            if have > r.length {
+                have = 0;
+            }
+        }
+        // The bytes to ask for: the rest of the piece.
+        let start = range.map_or(0, |r| r.offset) + have;
+        let end = range.map(|r| r.offset + r.length - 1);
+        let mut req = client.get(uri.clone());
+        if have > 0 || range.is_some() {
+            let value = match end {
+                Some(end) => format!("bytes={start}-{end}"),
+                None => format!("bytes={start}-"),
+            };
+            req = req.header(RANGE, value);
+        }
+        let result = async {
+            let resp = req.send().await?;
+            let resp = ensure_success(resp)?;
+            let carry_on = have > 0
+                && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                && content_range_start(&resp) == Some(start);
+            if have > 0 && !carry_on {
+                // The server would not give just the rest. Start the piece
+                // again from nothing, once.
+                return Ok(false);
+            }
+            let file = if carry_on {
+                fs::OpenOptions::new().append(true).open(part).await?
+            } else {
+                fs::File::create(part).await?
+            };
+            let mut out = tokio::io::BufWriter::with_capacity(64 * 1024, file);
+            let mut resp = resp;
+            while let Some(chunk) = resp.chunk().await? {
+                out.write_all(&chunk).await?;
+                on_chunk(chunk.len() as u64).await;
+            }
+            out.flush().await?;
+            Ok::<_, Error>(true)
+        }
+        .await;
+        match result {
+            Ok(true) => return Ok(()),
+            Ok(false) if !started_over => {
+                started_over = true;
+                let _ = fs::remove_file(part).await;
+            }
+            Ok(false) => {
+                return Err(Error::Unsupported(format!(
+                    "{uri} did not send the rest of a piece"
+                )))
+            }
+            // 416 means what is on disk does not fit the piece any more.
+            Err(Error::Status { status: 416, .. }) if have > 0 && !started_over => {
+                started_over = true;
+                let _ = fs::remove_file(part).await;
+            }
+            // 4xx other than 429 will not get better by retrying.
+            Err(Error::Status { status, .. }) if (400..500).contains(&status) && status != 429 => {
+                return result.map(|_| ());
+            }
+            Err(e) if attempt >= retries => return Err(e),
+            // A retry carries on from what arrived before the error.
+            Err(_) => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
+            }
+        }
+    }
+}
+
 async fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = crate::direct::with_suffix(path, ".tmp");
     fs::write(&tmp, data).await?;
@@ -382,23 +481,27 @@ async fn download_media(
                     }
                 };
                 let piece = async {
-                    let raw = fetch_counted(
+                    // Half-fetched pieces stay in `.part` across a pause.
+                    let part = seg_dir_ref.join(format!("{i:06}.part"));
+                    fetch_to_file(
                         client,
                         &seg.uri,
                         seg.byte_range,
+                        &part,
                         opts.retries,
-                        Some(&on_chunk),
+                        &on_chunk,
                     )
                     .await?;
-                    let data = match &seg.key {
+                    match &seg.key {
                         Some(k) => {
                             let key = keys.get(client, &k.uri, opts.retries).await?;
                             let iv = k.iv.unwrap_or_else(|| sequence_iv(seg.sequence));
-                            decrypt(&raw, &key, &iv)?
+                            let raw = fs::read(&part).await?;
+                            write_atomic(&path, &decrypt(&raw, &key, &iv)?).await?;
+                            let _ = fs::remove_file(&part).await;
                         }
-                        None => raw,
-                    };
-                    write_atomic(&path, &data).await?;
+                        None => fs::rename(&part, &path).await?,
+                    }
                     Ok::<(), Error>(())
                 };
                 match piece.await {
@@ -462,6 +565,172 @@ mod tests {
         let iv = sequence_iv(0x0102);
         assert_eq!(&iv[..14], &[0u8; 14]);
         assert_eq!(&iv[14..], &[1, 2]);
+    }
+
+    /// Serves `body` at any path and records each Range header asked for
+    /// (`-` when there was none). With `ranges` false it always sends all.
+    async fn piece_server(
+        body: Vec<u8>,
+        ranges: bool,
+    ) -> (Url, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/piece", listener.local_addr().unwrap())).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let range = head
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("range: ")
+                            .or_else(|| l.strip_prefix("Range: "))
+                    })
+                    .map(|v| v.trim().to_string());
+                log.lock()
+                    .unwrap()
+                    .push(range.clone().unwrap_or_else(|| "-".into()));
+                let span = range.filter(|_| ranges).and_then(|r| {
+                    let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
+                    let a: usize = a.parse().ok()?;
+                    let b: usize = if b.is_empty() {
+                        body.len() - 1
+                    } else {
+                        b.parse().ok()?
+                    };
+                    Some((a, b.min(body.len() - 1)))
+                });
+                let (status, extra, part) = match span {
+                    Some((a, b)) => (
+                        "206 Partial Content",
+                        format!("Content-Range: bytes {a}-{b}/{}\r\n", body.len()),
+                        &body[a..=b],
+                    ),
+                    None => ("200 OK", String::new(), &body[..]),
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+                    part.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+                let _ = sock.write_all(part).await;
+            }
+        });
+        (url, seen)
+    }
+
+    fn quiet(_: u64) -> futures::future::BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn body() -> Vec<u8> {
+        (0..1000u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[tokio::test]
+    async fn a_half_fetched_piece_carries_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("000000.part");
+        std::fs::write(&part, &body()[..400]).unwrap();
+        let (url, seen) = piece_server(body(), true).await;
+        let client = reqwest::Client::new();
+        fetch_to_file(&client, &url, None, &part, 0, &quiet)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), body());
+        assert_eq!(*seen.lock().unwrap(), ["bytes=400-"]);
+    }
+
+    #[tokio::test]
+    async fn a_byte_range_piece_carries_on_inside_its_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("000001.part");
+        std::fs::write(&part, &body()[100..150]).unwrap();
+        let (url, seen) = piece_server(body(), true).await;
+        let range = parser::ByteRange {
+            offset: 100,
+            length: 300,
+        };
+        let client = reqwest::Client::new();
+        fetch_to_file(&client, &url, Some(range), &part, 0, &quiet)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), &body()[100..400]);
+        assert_eq!(*seen.lock().unwrap(), ["bytes=150-399"]);
+        // Already whole: nothing is asked again.
+        fetch_to_file(&client, &url, Some(range), &part, 0, &quiet)
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_sends_everything_gets_the_piece_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("000002.part");
+        // Not even the right bytes: it must not be kept.
+        std::fs::write(&part, vec![9u8; 400]).unwrap();
+        let (url, seen) = piece_server(body(), false).await;
+        let client = reqwest::Client::new();
+        fetch_to_file(&client, &url, None, &part, 0, &quiet)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), body());
+        assert_eq!(*seen.lock().unwrap(), ["bytes=400-", "-"]);
+    }
+
+    /// Sends the first 200 KB of `body`, then stalls, like a connection
+    /// that is cut off. Nothing else is answered.
+    async fn stalling_server(body: Vec<u8>) -> Url {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/piece", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&body[..200 * 1024]).await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_piece_stopped_halfway_keeps_what_arrived() {
+        let big: Vec<u8> = (0..300 * 1024u32).map(|i| (i % 253) as u8).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("000003.part");
+        let client = reqwest::Client::new();
+
+        // Stopped the way a pause stops it: the future is dropped.
+        let url = stalling_server(big.clone()).await;
+        let stopped = tokio::time::timeout(
+            Duration::from_millis(500),
+            fetch_to_file(&client, &url, None, &part, 0, &quiet),
+        )
+        .await;
+        assert!(stopped.is_err(), "it should still have been waiting");
+        let kept = std::fs::read(&part).unwrap();
+        assert!(kept.len() >= 128 * 1024, "kept {} bytes", kept.len());
+        assert_eq!(
+            kept[..],
+            big[..kept.len()],
+            "what is kept is the start of the piece"
+        );
+
+        // Started again: only the rest is asked for.
+        let (url, seen) = piece_server(big.clone(), true).await;
+        fetch_to_file(&client, &url, None, &part, 0, &quiet)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), big);
+        assert_eq!(*seen.lock().unwrap(), [format!("bytes={}-", kept.len())]);
     }
 
     #[test]

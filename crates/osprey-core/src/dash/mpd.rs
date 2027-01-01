@@ -511,9 +511,10 @@ fn read_index(period: Node, set: Node, rep: Node) -> Option<IndexRanges> {
 fn parse_range(v: &str) -> Option<ByteRange> {
     let (a, b) = v.trim().split_once('-')?;
     let (start, end): (u64, u64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-    (end >= start).then(|| ByteRange {
+    let length = end.checked_sub(start)?.checked_add(1)?;
+    Some(ByteRange {
         offset: start,
-        length: end - start + 1,
+        length,
     })
 }
 
@@ -538,7 +539,7 @@ fn timeline_entries(
     length: Option<f64>,
 ) -> Result<Vec<(u64, u64)>> {
     let entries: Vec<Node> = children(timeline, "S").collect();
-    let period_end = length.map(|l| pto + (l * timescale as f64).round() as u64);
+    let period_end = length.map(|l| pto.saturating_add((l * timescale as f64).round() as u64));
     let mut out = Vec::new();
     let mut time = pto;
     for (i, s) in entries.iter().enumerate() {
@@ -570,10 +571,15 @@ fn timeline_entries(
         }
         for _ in 0..count {
             out.push((time, d));
-            time += d;
+            time = time.checked_add(d).ok_or_else(too_far)?;
         }
     }
     Ok(out)
+}
+
+/// A number in the manifest that runs past what fits in 64 bits.
+fn too_far() -> Error {
+    Error::Parse("a number in the manifest is too large".into())
 }
 
 fn from_template(
@@ -606,7 +612,8 @@ fn from_template(
             .into_iter()
             .enumerate()
         {
-            let url = base.join(&fill(media, vars, Some(start + i as u64), Some(time)))?;
+            let number = start.checked_add(i as u64).ok_or_else(too_far)?;
+            let url = base.join(&fill(media, vars, Some(number), Some(time)))?;
             pieces.push(Piece {
                 url,
                 range: None,
@@ -618,7 +625,7 @@ fn from_template(
             .length("duration")
             .ok_or_else(|| Error::Parse("a SegmentTemplate has no piece length".into()))?;
         let count = match (m.number("endNumber"), length) {
-            (Some(end), _) if end >= start => end - start + 1,
+            (Some(end), _) if end >= start => (end - start).checked_add(1).ok_or_else(too_far)?,
             (_, Some(len)) => ((len * timescale as f64) / d).ceil() as u64,
             _ if live => {
                 return Err(Error::Unsupported(
@@ -636,8 +643,11 @@ fn from_template(
         }
         let piece_secs = d / timescale as f64;
         for i in 0..count {
-            let time = pto + (i as f64 * d).round() as u64;
-            let url = base.join(&fill(media, vars, Some(start + i), Some(time)))?;
+            let time = pto
+                .checked_add((i as f64 * d).round() as u64)
+                .ok_or_else(too_far)?;
+            let number = start.checked_add(i).ok_or_else(too_far)?;
+            let url = base.join(&fill(media, vars, Some(number), Some(time)))?;
             // The last piece is usually shorter.
             let left = length.map(|l| l - i as f64 * piece_secs);
             pieces.push(Piece {
@@ -735,11 +745,14 @@ fn pad(v: u64, format: Option<&str>) -> String {
         return v.to_string();
     };
     let kind = f.chars().last().unwrap_or('d');
+    // A 64 bit number has at most 20 digits, so a wider pad is nonsense
+    // (and `%0999999999d` would build a gigabyte string).
     let width: usize = f
         .trim_end_matches(|c: char| c.is_ascii_alphabetic())
         .trim_start_matches('0')
         .parse()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(32);
     match kind {
         'x' => format!("{v:0width$x}"),
         'X' => format!("{v:0width$X}"),

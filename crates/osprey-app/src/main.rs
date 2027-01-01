@@ -27,6 +27,7 @@ mod prefs;
 mod preview;
 mod probe;
 mod scripts;
+mod search;
 mod settings;
 
 use std::collections::HashMap;
@@ -47,7 +48,7 @@ use tauri::{
 };
 
 use downloads::{BrowserIdentity, DownloadRequest};
-use settings::{AppSettings, DownloadStyle, NetMode};
+use settings::{AppSettings, DownloadStyle, NetMode, ToolsChoice};
 
 /// Tab strip (40) + toolbar (46).
 const TOP_HEIGHT: f64 = 86.0;
@@ -56,8 +57,8 @@ const PANEL_WIDTH: f64 = 402.0;
 const SNIFFER_JS: &str = include_str!("../scripts/sniffer.js");
 const PRIVATE_JS: &str = include_str!("../scripts/private.js");
 const WEBRTC_GUARD_JS: &str = include_str!("../scripts/webrtc-guard.js");
+const GPC_JS: &str = include_str!("../scripts/gpc.js");
 const PRIVATE_NEWTAB_HTML: &str = include_str!("../ui/newtab-private.html");
-const SEARCH_URL: &str = "https://duckduckgo.com/";
 
 #[derive(Debug, Clone, Serialize)]
 struct Tab {
@@ -114,6 +115,8 @@ struct AppState {
     shortcut_times: Mutex<Vec<Instant>>,
     /// The last session saved, to write only when it changes.
     saved_session: Mutex<String>,
+    /// yt-dlp and Deno: the answer, progress and the loop's wake up.
+    tools: media::ToolsState,
 }
 
 type Res<T> = Result<T, String>;
@@ -140,8 +143,15 @@ fn id_of(label: &str) -> Option<u32> {
     label.strip_prefix("tab-")?.parse().ok()
 }
 
-/// Turns what was typed in the address bar into a URL, or a search.
-fn to_url(input: &str) -> Url {
+/// The search address chosen in Settings, with %s for the words.
+fn search_template(st: &AppState) -> String {
+    let s = st.settings.lock().expect("settings");
+    search::template(&s.search, s.search_custom.as_deref())
+}
+
+/// Turns what was typed in the address bar into a URL, or a search with
+/// `search`, a template from [`search_template`].
+fn to_url(input: &str, search: &str) -> Url {
     let t = input.trim();
     if t.is_empty() || t.eq_ignore_ascii_case("about:blank") {
         return Url::parse("about:blank").expect("valid");
@@ -165,7 +175,7 @@ fn to_url(input: &str) -> Url {
             return u;
         }
     }
-    Url::parse_with_params(SEARCH_URL, &[("q", t)]).expect("search URL is valid")
+    search::url_for(search, t)
 }
 
 /// Where the text-only view of `target` is served. Custom schemes are
@@ -179,14 +189,21 @@ fn text_url(target: &str) -> Url {
     Url::parse_with_params(base, &[("u", target)]).expect("text URL is valid")
 }
 
-/// The browser's own new tab page. Built as a full URL so the private
-/// marker after # survives (a plain file path would not allow it).
-fn new_tab_url(private: bool) -> WebviewUrl {
+/// The browser's own new tab page. Built as a full URL so the search
+/// address can ride after # (a plain file path would not allow it).
+fn new_tab_url(private: bool, st: &AppState) -> WebviewUrl {
+    let (template, name) = {
+        let s = st.settings.lock().expect("settings");
+        (
+            search::template(&s.search, s.search_custom.as_deref()),
+            search::name(&s.search, s.search_custom.as_deref()),
+        )
+    };
     if private {
         // Private tabs get their own empty engine profile, which on Linux
         // does not know the app's internal pages. A self-contained page
         // works everywhere.
-        return WebviewUrl::External(private_new_tab_url());
+        return WebviewUrl::External(private_new_tab_url(&template, name));
     }
     let base = if cfg!(windows) {
         "http://tauri.localhost/newtab.html"
@@ -194,16 +211,42 @@ fn new_tab_url(private: bool) -> WebviewUrl {
         "tauri://localhost/newtab.html"
     };
     let mut u = Url::parse(base).expect("valid");
-    if private {
-        u.set_fragment(Some("private"));
-    }
+    let hash: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("se", &template)
+        .append_pair("name", name)
+        .finish();
+    u.set_fragment(Some(&hash));
     WebviewUrl::CustomProtocol(u)
 }
 
 /// The private new tab page as one self-contained data: address. It has
-/// no script, so the app's strict security policy does not stop it.
-fn private_new_tab_url() -> Url {
-    let html = PRIVATE_NEWTAB_HTML;
+/// no script, so the app's strict security policy does not stop it, and
+/// its search box is a plain form for the chosen engine.
+fn private_new_tab_url(template: &str, name: &str) -> Url {
+    let f = search::form(template, name);
+    let attr = |v: &str| {
+        v.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('#', "%23")
+    };
+    let hidden: String = f
+        .hidden
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+                attr(k),
+                attr(v)
+            )
+        })
+        .collect();
+    let html = PRIVATE_NEWTAB_HTML
+        .replace("SEARCH_ACTION", &attr(&f.action))
+        .replace("SEARCH_FIELD", &attr(&f.field))
+        .replace("SEARCH_NAME", &attr(&f.name))
+        .replace("<!--SEARCH_HIDDEN-->", &hidden);
     let mut encoded = String::with_capacity(html.len() * 2);
     for b in html.bytes() {
         if b.is_ascii_alphanumeric() || b" -_.~!*'()/:;,=".contains(&b) {
@@ -335,7 +378,7 @@ fn restore_session(app: &AppHandle) -> bool {
                 Tab {
                     id,
                     url: url.clone(),
-                    title: display_url(&to_url(url)),
+                    title: display_url(&to_url(url, search::ENGINES[0].template)),
                     private: false,
                     loading: false,
                     text_mode: false,
@@ -549,9 +592,15 @@ fn open_webview(app: &AppHandle, id: u32, target: WebviewUrl, private: bool) -> 
                 _ => true,
             }
         });
-    let hides_ip = st.settings.lock().expect("settings").net.hides_ip();
+    let (hides_ip, gpc) = {
+        let s = st.settings.lock().expect("settings");
+        (s.net.hides_ip(), private || s.gpc)
+    };
     if private || hides_ip {
         b = b.initialization_script_for_all_frames(WEBRTC_GUARD_JS);
+    }
+    if gpc {
+        b = b.initialization_script_for_all_frames(GPC_JS);
     }
     if private {
         b = b.initialization_script_for_all_frames(PRIVATE_JS);
@@ -590,6 +639,10 @@ fn open_webview(app: &AppHandle, id: u32, target: WebviewUrl, private: bool) -> 
     let wv = window.add_child(b, pos, size).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     capture_win::attach(app, &wv, id);
+    #[cfg(windows)]
+    if gpc {
+        capture_win::send_gpc(&wv, id);
+    }
     #[cfg(target_os = "linux")]
     capture_linux::attach(app, &wv, id);
     place(app, &wv, pos, size);
@@ -705,7 +758,7 @@ fn create_tab(app: &AppHandle, url: Option<String>, private: bool) -> Res<u32> {
     let st = app.state::<AppState>();
     let private = private || st.settings.lock().expect("settings").always_private;
     let target = match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(u) => to_url(u),
+        Some(u) => to_url(u, &search_template(&st)),
         None => Url::parse("about:blank").expect("valid"),
     };
     let id = {
@@ -745,7 +798,7 @@ fn create_tab(app: &AppHandle, url: Option<String>, private: bool) -> Res<u32> {
         id
     };
     let webview_url = if target.scheme() == "about" {
-        new_tab_url(private)
+        new_tab_url(private, &st)
     } else {
         WebviewUrl::External(target)
     };
@@ -790,9 +843,9 @@ fn activate(app: &AppHandle, id: u32) {
     if sleeping {
         // Wake up a sleeping tab where it was.
         let target = if url.is_empty() {
-            new_tab_url(private)
+            new_tab_url(private, &st)
         } else {
-            WebviewUrl::External(to_url(&url))
+            WebviewUrl::External(to_url(&url, &search_template(&st)))
         };
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -935,6 +988,10 @@ struct NetView {
     tor_circuits: u8,
     speed_limit_kbps: u32,
     restore_tabs: bool,
+    gpc: bool,
+    search: String,
+    search_custom: Option<String>,
+    engines: &'static [search::Engine],
     stats: gateway::GatewayStats,
 }
 
@@ -973,6 +1030,10 @@ async fn net_view(app: &AppHandle) -> NetView {
         tor_circuits: settings.tor_circuits,
         speed_limit_kbps: settings.speed_limit_kbps,
         restore_tabs: settings.restore_tabs,
+        gpc: settings.gpc,
+        search: settings.search,
+        search_custom: settings.search_custom,
+        engines: search::ENGINES,
         stats,
     }
 }
@@ -988,8 +1049,17 @@ struct Snapshot {
     settings: prefs::SettingsView,
 }
 
+/// When the process started, for `OSPREY_TIMING`.
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 #[tauri::command]
 async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
+    // scripts/measure.py reads this line to time the start up.
+    if osprey_core::env_var("TIMING").is_some() {
+        if let Some(t) = STARTED.get() {
+            eprintln!("osprey-timing ui-ready-ms={}", t.elapsed().as_millis());
+        }
+    }
     let empty = app
         .state::<AppState>()
         .tabs
@@ -1004,11 +1074,19 @@ async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
             create_tab(&app, Some(p.url.clone()), false)?;
             probe::schedule(&app);
         } else {
-            // A web address given on the command line opens in the first tab.
-            let start = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-            let restored = start.is_none() && restore_session(&app);
+            // Web addresses given on the command line each open in a tab.
+            let starts: Vec<String> = std::env::args()
+                .skip(1)
+                .filter(|a| !a.starts_with('-'))
+                .collect();
+            let restored = starts.is_empty() && restore_session(&app);
             if !restored {
-                create_tab(&app, start, false)?;
+                if starts.is_empty() {
+                    create_tab(&app, None, false)?;
+                }
+                for url in starts {
+                    create_tab(&app, Some(url), false)?;
+                }
             }
         }
     }
@@ -1045,8 +1123,8 @@ async fn tab_activate(app: AppHandle, id: u32) -> Res<()> {
 
 #[tauri::command]
 async fn tab_navigate(app: AppHandle, id: u32, input: String) -> Res<()> {
-    let target = to_url(&input);
     let st = app.state::<AppState>();
+    let target = to_url(&input, &search_template(&st));
     let text_mode = {
         let mut tabs = st.tabs.lock().expect("tabs");
         let t = tabs.map.get_mut(&id).ok_or("no such tab")?;
@@ -1132,7 +1210,11 @@ async fn tab_text_mode(app: AppHandle, id: u32, on: bool) -> Res<()> {
         t.url.clone()
     };
     if !url.is_empty() {
-        let target = if on { text_url(&url) } else { to_url(&url) };
+        let target = if on {
+            text_url(&url)
+        } else {
+            to_url(&url, &search_template(&st))
+        };
         if let Some(wv) = tab_webview(&app, id) {
             wv.navigate(target).map_err(|e| e.to_string())?;
         }
@@ -1159,6 +1241,16 @@ async fn layout(app: AppHandle, panel_open: bool, covered: Option<bool>) -> Res<
 #[tauri::command]
 async fn net_set(app: AppHandle, mode: NetMode) -> Res<NetView> {
     let st = app.state::<AppState>();
+    // A DNS server typed by hand is kept tidied, the way it will be read.
+    let mode = match mode {
+        NetMode::SecureDns { provider } => NetMode::SecureDns {
+            provider: provider
+                .parse::<osprey_core::DnsMode>()
+                .map_err(|e| e.to_string())?
+                .key(),
+        },
+        other => other,
+    };
     let tor = if mode == NetMode::Tor {
         osprey_core::privacy::find_tor(None).await.ok()
     } else {
@@ -1239,13 +1331,44 @@ struct Prefs {
     speed_limit_kbps: Option<u32>,
     restore_tabs: Option<bool>,
     bypass_vip: Option<bool>,
+    gpc: Option<bool>,
+    /// An engine id, or "custom" together with `search_custom`.
+    search: Option<String>,
+    search_custom: Option<String>,
 }
 
 #[tauri::command]
 async fn prefs_set(app: AppHandle, prefs: Prefs) -> Res<NetView> {
     let st = app.state::<AppState>();
+    let custom = match prefs.search_custom.as_deref() {
+        Some(t) => Some(search::check_template(t)?),
+        None => None,
+    };
+    if let Some(id) = prefs.search.as_deref() {
+        if id != search::CUSTOM && !search::ENGINES.iter().any(|e| e.id == id) {
+            return Err(format!("unknown search engine {id}"));
+        }
+    }
     {
         let mut s = st.settings.lock().expect("settings");
+        if let Some(t) = custom {
+            s.search_custom = Some(t);
+            s.search = search::CUSTOM.into();
+        }
+        if let Some(id) = prefs.search {
+            if id == search::CUSTOM && s.search_custom.is_none() {
+                return Err("type your search address first".into());
+            }
+            s.search = id;
+        }
+        if let Some(v) = prefs.gpc {
+            if s.gpc != v {
+                // The signal is set when a tab's web view is made, so open
+                // tabs pick it up on their next reload.
+                st.scripts.changed();
+            }
+            s.gpc = v;
+        }
         if let Some(v) = prefs.always_private {
             s.always_private = v;
         }
@@ -1969,6 +2092,7 @@ fn self_test() -> i32 {
 }
 
 fn main() {
+    STARTED.get_or_init(Instant::now);
     if std::env::args().any(|a| a == "--self-test") {
         std::process::exit(self_test());
     }
@@ -1994,7 +2118,12 @@ fn main() {
             });
         })
         .setup(move |app| {
-            let settings = AppSettings::load(&home);
+            let mut settings = AppSettings::load(&home);
+            // Someone who already has the tools got them before BM Osprey
+            // asked, so they are kept current as before.
+            if settings.tools == ToolsChoice::Ask && osprey_core::tools::installed(&home) {
+                settings.tools = ToolsChoice::Yes;
+            }
             let builtin = Arc::new(Filters::builtin());
             let tor = tauri::async_runtime::block_on(osprey_core::privacy::find_tor(None)).ok();
             let upstream = settings
@@ -2031,6 +2160,7 @@ fn main() {
                 tor_addr: Mutex::new(tor),
                 shortcut_times: Mutex::new(Vec::new()),
                 saved_session: Mutex::new(String::new()),
+                tools: media::ToolsState::default(),
             });
 
             tauri::async_runtime::spawn(media::keep_tools(app.handle().clone()));
@@ -2112,6 +2242,8 @@ fn main() {
             prefs::filters_rules_set,
             prefs::tools_view,
             prefs::tools_update,
+            prefs::tools_status,
+            prefs::tools_choose,
             prefs::cache_clear,
             clear_browsing_data,
             media::media_found,
@@ -2141,6 +2273,8 @@ mod tests {
 
     #[test]
     fn address_bar_input() {
+        let ddg = search::ENGINES[0].template;
+        let to_url = |s: &str| to_url(s, ddg);
         assert_eq!(to_url("example.com").as_str(), "https://example.com/");
         assert_eq!(
             to_url("https://a.test/x?y=1").as_str(),
@@ -2152,11 +2286,24 @@ mod tests {
         );
         assert!(to_url("how to merge ts files")
             .as_str()
-            .starts_with("https://duckduckgo.com/?q=how+to+merge"));
+            .starts_with("https://duckduckgo.com/?q=how%20to%20merge"));
         assert_eq!(to_url("about:blank").as_str(), "about:blank");
         assert!(to_url("javascript:alert(1)")
             .as_str()
             .starts_with("https://duckduckgo.com/"));
+    }
+
+    #[test]
+    fn address_bar_searches_with_the_chosen_engine() {
+        let brave = search::engine("brave").template;
+        assert_eq!(
+            to_url("dash vs hls", brave).as_str(),
+            "https://search.brave.com/search?q=dash%20vs%20hls"
+        );
+        assert_eq!(
+            to_url("example.com", brave).as_str(),
+            "https://example.com/"
+        );
     }
 
     #[test]
@@ -2173,15 +2320,50 @@ mod tests {
 
     #[test]
     fn private_new_tab_is_self_contained() {
-        let u = private_new_tab_url();
+        let u = private_new_tab_url(search::ENGINES[0].template, "DuckDuckGo");
         assert_eq!(u.scheme(), "data");
         assert!(is_internal(&u));
         assert_eq!(display_url(&u), "");
         // No script at all, so a strict security policy cannot break it.
         assert!(!u.as_str().to_ascii_lowercase().contains("%3cscript"));
         assert!(u.as_str().contains("duckduckgo.com"));
+        assert!(!u.as_str().contains("SEARCH_"), "every marker is filled in");
         // Tauri rewrites data: pages unescaped, so a hash sign would cut it short.
         assert!(!PRIVATE_NEWTAB_HTML.contains('#'));
+    }
+
+    #[test]
+    fn private_new_tab_searches_with_the_chosen_engine() {
+        let page = |template: &str, name: &str| {
+            let u = private_new_tab_url(template, name);
+            let html = u
+                .as_str()
+                .trim_start_matches("data:text/html;charset=utf-8,");
+            let mut bytes = Vec::new();
+            let raw = html.as_bytes();
+            let mut i = 0;
+            while i < raw.len() {
+                if raw[i] == b'%' && i + 2 < raw.len() {
+                    let hex = std::str::from_utf8(&raw[i + 1..i + 3]).unwrap();
+                    bytes.push(u8::from_str_radix(hex, 16).unwrap());
+                    i += 3;
+                } else {
+                    bytes.push(raw[i]);
+                    i += 1;
+                }
+            }
+            String::from_utf8(bytes).unwrap()
+        };
+        let html = page(search::engine("startpage").template, "Startpage");
+        assert!(html.contains(r#"action="https://www.startpage.com/sp/search""#));
+        assert!(html.contains(r#"name="query""#));
+        assert!(html.contains("Search privately with Startpage"));
+        let html = page(
+            "https://s.example/find?a=1&b=\"x\"&q=%s",
+            "your search engine",
+        );
+        assert!(html.contains(r#"<input type="hidden" name="b" value="&quot;x&quot;">"#));
+        assert!(!html.contains('#'), "nothing added a hash sign");
     }
 
     #[test]

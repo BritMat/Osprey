@@ -28,6 +28,7 @@ use osprey_core::{tools, Privacy, RequestOptions, Route, SeparateAudio};
 use crate::capture::{self, Judged, Seen};
 use crate::downloads::{self, BrowserIdentity, DownloadRequest};
 use crate::probe;
+use crate::settings::ToolsChoice;
 use crate::{emit_tabs, emit_ui, id_of, label_of, AppState};
 
 /// Most candidates checked per tab per page, so a busy page cannot keep
@@ -532,33 +533,113 @@ fn extractor_item(page: String, found: Extracted) -> MediaItem {
     }
 }
 
-/// Fetches yt-dlp and Deno on first run, then keeps them current. Goes
-/// through the gateway like everything else, so it follows the chosen
-/// route. Without them, the panel still works from BM Osprey's own capture.
+/// yt-dlp and Deno: what the interface is told about them, and a way to
+/// wake the loop that fetches them.
+#[derive(Default)]
+pub struct ToolsState {
+    /// Rung when the person answers, so the loop does not have to poll.
+    pub wake: tokio::sync::Notify,
+    status: std::sync::Mutex<ToolsStatus>,
+    /// One fetch at a time, from the loop or from Update now.
+    busy: tokio::sync::Mutex<()>,
+}
+
+/// What the Media panel and Settings, About show about the tools.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ToolsStatus {
+    pub choice: ToolsChoice,
+    pub installed: bool,
+    /// A download in progress.
+    pub fetching: Option<tools::Fetching>,
+    /// Why the last fetch failed.
+    pub error: Option<String>,
+}
+
+/// The tools' status as it is now.
+pub fn tools_status(app: &AppHandle) -> ToolsStatus {
+    let st = app.state::<AppState>();
+    let choice = st.settings.lock().expect("settings").tools;
+    let mut status = st.tools.status.lock().expect("tools").clone();
+    status.choice = choice;
+    status.installed = tools::installed(&st.home);
+    status
+}
+
+/// Tells the interface how the tools stand.
+pub fn publish_tools(app: &AppHandle) {
+    emit_ui(app, "tools", tools_status(app));
+}
+
+/// Fetches or updates yt-dlp and Deno through the gateway, so it follows
+/// the chosen route, and tells the interface how it goes. `force` checks
+/// for new versions even when the daily check is not due.
+pub async fn fetch_tools(app: &AppHandle, force: bool) -> Vec<tools::Report> {
+    let st = app.state::<AppState>();
+    let _one = st.tools.busy.lock().await;
+    let opts = RequestOptions {
+        privacy: Privacy {
+            route: Route::Proxy(st.gateway.proxy_url()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let client = match osprey_core::build_client(&opts) {
+        Ok(c) => c,
+        Err(e) => {
+            st.tools.status.lock().expect("tools").error = Some(e.to_string());
+            publish_tools(app);
+            return Vec::new();
+        }
+    };
+    st.tools.status.lock().expect("tools").error = None;
+    // A progress update at most five times a second.
+    let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
+    let on = |f: tools::Fetching| {
+        let done = f.total == Some(f.got);
+        st.tools.status.lock().expect("tools").fetching = Some(f);
+        let mut last = last.lock().expect("time");
+        if done || last.elapsed() >= Duration::from_millis(200) {
+            *last = Instant::now();
+            publish_tools(app);
+        }
+    };
+    let reports = tools::refresh_with(&st.home, &client, force, &on).await;
+    {
+        let mut status = st.tools.status.lock().expect("tools");
+        status.fetching = None;
+        status.error = reports
+            .iter()
+            .find_map(|r| r.result.as_ref().err().map(|e| format!("{}: {e}", r.tool)));
+    }
+    for r in &reports {
+        if let Err(why) = &r.result {
+            eprintln!("could not get {}: {why}", r.tool);
+        }
+    }
+    publish_tools(app);
+    reports
+}
+
+/// Keeps yt-dlp and Deno current, but only once the person said yes.
+/// Until then nothing is downloaded, the Media panel asks, and the panel
+/// works from BM Osprey's own capture.
 pub async fn keep_tools(app: AppHandle) {
     if probe::active() {
         return;
     }
     loop {
         let st = app.state::<AppState>();
-        let opts = RequestOptions {
-            privacy: Privacy {
-                route: Route::Proxy(st.gateway.proxy_url()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        match osprey_core::build_client(&opts) {
-            Ok(client) => {
-                for r in tools::refresh(&st.home, &client, false).await {
-                    if let Err(why) = r.result {
-                        eprintln!("could not get {}: {why}", r.tool);
-                    }
-                }
+        let choice = st.settings.lock().expect("settings").tools;
+        if choice == ToolsChoice::Yes {
+            fetch_tools(&app, false).await;
+            tokio::select! {
+                _ = tokio::time::sleep(TOOLS_CHECK) => {}
+                _ = st.tools.wake.notified() => {}
             }
-            Err(e) => eprintln!("could not get the tools: {e}"),
+        } else {
+            publish_tools(&app);
+            st.tools.wake.notified().await;
         }
-        tokio::time::sleep(TOOLS_CHECK).await;
     }
 }
 

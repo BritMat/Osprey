@@ -151,7 +151,8 @@ impl Scripts {
         self.generation.load(Ordering::Relaxed)
     }
 
-    fn changed(&self) {
+    /// Start up scripts changed, so tabs build a new web view on reload.
+    pub fn changed(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 

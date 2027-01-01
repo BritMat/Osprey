@@ -474,7 +474,7 @@ async fn connect_upstream(
     port: u16,
 ) -> std::result::Result<TcpStream, ConnectError> {
     match upstream {
-        Upstream::Direct { dns } => connect_direct(*dns, target, port).await,
+        Upstream::Direct { dns } => connect_direct(dns, target, port).await,
         Upstream::Socks5 { addr, user, pass } => {
             let mut s = TcpStream::connect(addr.as_str())
                 .await
@@ -497,13 +497,13 @@ async fn connect_upstream(
 }
 
 async fn connect_direct(
-    dns: DnsMode,
+    dns: &DnsMode,
     target: &Target,
     port: u16,
 ) -> std::result::Result<TcpStream, ConnectError> {
     let addrs: Vec<SocketAddr> = match target {
         Target::Ip(ip) => vec![SocketAddr::new(*ip, port)],
-        Target::Domain(host) if dns == DnsMode::System => {
+        Target::Domain(host) if *dns == DnsMode::System => {
             tokio::net::lookup_host((host.as_str(), port))
                 .await
                 .map_err(|e| {

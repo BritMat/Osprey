@@ -29,7 +29,7 @@ listings, and where BM Osprey stands on 7 Dec 2026.
 |---|---|---|
 | Up to 32 parts per download | 4 (Natural) or 8 (Fast), split once at the start | v0.5 |
 | Parts split again to keep the speed up | No | v0.5 |
-| Up to 30 downloads at once | Up to 10 | v0.5 |
+| Up to 30 downloads at once | Up to 6 from Settings, 10 in the settings file | v0.5 |
 | Unlimited retries with a set delay | 2 automatic retries | v0.5 |
 | Pause all, start all, remove all | No | v0.5 |
 | Downloads carry on when the app is closed | No | v0.5 |
@@ -62,6 +62,27 @@ listings, and where BM Osprey stands on 7 Dec 2026.
 | Torrents and magnet links | No | Later, decide first |
 | Mega links | No | Later |
 
+## Ideas from Ladybird
+
+Bristo asked to use what makes Ladybird good where it fits. Ladybird is a
+browser with a new engine written from scratch, run by a non-profit and
+paid for by donations, with no search deals and no user monetization. It
+is in alpha on macOS and Linux, with Windows planned later. Read on 7 Dec
+2026 from ladybird.org and Ladybird's source.
+
+| Ladybird | BM Osprey now | Plan |
+|---|---|---|
+| No search deals, no user monetization | No accounts, no ads, no deals, no telemetry. Written down as principles in the README | Done in v0.4 |
+| Global Privacy Control instead of Do Not Track | The same, on by default. The header is sent on Windows only | Done in v0.4 |
+| Pick a search engine, or add your own | DuckDuckGo, Startpage, Brave Search, Mojeek or your own | Done in v0.4 |
+| DNS settings, with DNS over HTTPS | Cloudflare, Quad9, Google or your own DoH server | Done in v0.4 |
+| Its parsers tested with damaged and random input | Playlists, manifests and indexes, thousands of damaged copies per run | Done in v0.4 |
+| Pages, pictures and network work kept in separate sandboxed processes | The system engine keeps pages apart. BM Osprey reads playlists and manifests inside the app | v0.6 |
+| `about:processes`, a page of what each process uses | No | v0.8 |
+| Autoplay off, with a list of sites allowed | Pages autoplay as the site decides | v0.9 |
+| A history page with search and delete | No history yet | v0.9 |
+| Its own engine | The system engine (WebView2, WebKitGTK, WKWebView) | Later, decide first |
+
 ## v0.4 Solid ground
 
 Before adding more, prove what exists and measure it. Many parts of
@@ -75,39 +96,55 @@ Prove:
 - [ ] The app window items PROGRESS.md lists as never tried: settings
       cover, Clear cache, export and import by real clicks, Update now for
       lists and tools, the old data folder move on a real profile
-- [ ] The Linux capture hook, which has never run, in particular whether
-      WebKitGTK gives Referer and Cookie
-- [ ] A preview of a DASH stream through the app's own preview server
+- [x] The Linux capture hook, which has never run, in particular whether
+      WebKitGTK gives Referer and Cookie (ran under Xvfb on a local page,
+      a real site and desktop are still to try)
+- [x] A preview of a DASH stream through the app's own preview server
+      (Linux, local stream)
 
 Measure (new `docs/performance.md`, filled in by a script so it can be
 run again for every release):
 
-- [ ] Start time to a usable window, cold and warm
-- [ ] Memory with 1, 5 and 10 tabs, and with tabs asleep
-- [ ] CPU when idle, and with a download running and the panel open
-      (the check the launch plan asked for)
-- [ ] Download speed on a local test server next to curl and aria2, for
+- [x] Start time to a usable window, cold and warm
+- [x] Memory with 1, 5 and 10 tabs, and with tabs asleep
+- [ ] CPU when idle (done), and with a download running and the panel open
+      (the check the launch plan asked for, still to do)
+- [x] Download speed on a local test server next to curl and aria2, for
       a file, an HLS stream and a DASH stream
-- [ ] Size of each release download and of the installed app
+- [x] Size of each release download and of the installed app
+- [ ] The same numbers on Bristo's Windows PC (the first baseline is from
+      a Linux cloud machine)
 
 Privacy inventory (new `docs/privacy.md`):
 
-- [ ] Every request BM Osprey makes that is not a page the person opened,
+- [x] Every request BM Osprey makes that is not a page the person opened,
       with when and why: tool updates (yt-dlp, Deno), filter lists, the
       privacy checks (check.torproject.org, the cloudflare.com trace),
       bypass.vip when a key is set
-- [ ] A test that fails when code adds a new outside address that is not
+- [x] A test that fails when code adds a new outside address that is not
       in that list
-- [ ] The same list in Settings, About, so anyone can see it
+- [x] The same list in Settings, About, so anyone can see it
 
 Fix:
 
-- [ ] Ask before the first tools download (about 65 MB) and show its
-      progress. Today it starts at first run with nothing on screen
-- [ ] Keep half-fetched stream pieces on pause, so they are not fetched
+- [x] Ask before the first tools download (about 65 MB) and show its
+      progress
+- [x] Keep half-fetched stream pieces on pause, so they are not fetched
       again
-- [ ] `cargo deny` or `cargo audit` in CI, so a crate with a known security
-      problem fails the build
+- [x] `cargo deny` or `cargo audit` in CI, so a crate with a known security
+      problem fails the build (`cargo audit`, see `docs/security.md`)
+- [x] Pausing a multi connection file download really stops it (its
+      connections kept going in the background, found through CI)
+
+From Ladybird (see the table above):
+
+- [x] Tests that feed damaged playlists and manifests to the readers. They
+      found four overflows, now fixed
+- [x] Global Privacy Control, on by default and always in private tabs
+- [x] A choice of search engine, and a search address of your own
+- [x] Secure DNS with a DoH server of your own (not tried against a real
+      server yet, the cloud machine cannot reach one)
+- [x] Principles in the README: no telemetry, no accounts, no ads, no deals
 
 Done when the measurements are written down for 0.4 and every item above
 was tried for real or listed as not tried.
@@ -209,6 +246,10 @@ Trust in what is downloaded and run:
       publishes, with its key kept in the app. Today only the published
       sum is checked, which catches a damaged download but not a hacked
       release. Find out whether Deno signs its releases too
+- [ ] Read playlists, manifests and other answers from sites in a separate
+      helper process with as few rights as the system allows, the way
+      Ladybird keeps network and picture work out of its main process. A
+      bug there then cannot reach the app's files or settings
 - [ ] Build provenance for BM Osprey's own releases (GitHub's build
       attestations), and SHA-256 sums on the release page, so anyone can
       check a download came from this repo's build
@@ -267,9 +308,15 @@ Memory and start up:
       first page has loaded
 - [ ] A long Media panel (link grabber, pages with hundreds of items) only
       draws the rows on screen
+- [ ] A task manager page like Ladybird's `about:processes`: memory and
+      CPU for each tab and for downloads, which tabs sleep, and a button
+      to put one to sleep
 
 Downloads:
 
+- [ ] Join stream pieces with fewer copies. At full speed a stream takes
+      about twice ffmpeg's CPU (0.4 baseline: 1.07 s against 0.49 s for
+      87 MB of HLS)
 - [ ] Reuse connections to one server for stream pieces, and tune how many
       pieces run at once from the measured speed
 - [ ] Reserve the file's full size at the start and write in larger blocks
@@ -287,6 +334,8 @@ Idle:
 
 - [ ] No timers, polling or animation when nothing is happening, checked
       with the idle CPU number. 1DM+ makes the same promise on Android
+- [ ] The new tab page used 3.5 % CPU when idle in the 0.4 baseline, a
+      plain page 0.1 %. Likely its blinking cursor, not checked yet
 
 Done when start time, memory and idle CPU are lower than in 0.4, and
 download speed is at least that of aria2 on the local test server.
@@ -296,8 +345,11 @@ download speed is at least that of aria2 on the local test server.
 What makes the built-in browser pleasant enough to use every day.
 
 - [ ] Bookmarks and history for normal tabs, never for private ones
-- [ ] Per-site settings: JavaScript, pop-ups, ad blocking, desktop or
-      mobile user agent
+- [ ] Per-site settings: JavaScript, pop-ups, ad blocking, autoplay,
+      desktop or mobile user agent. Autoplay could then be off by default
+      with a list of sites allowed, as in Ladybird
+- [ ] A history page with search and delete, like Ladybird's
+      `about:history`
 - [ ] Save a page for offline reading
 - [ ] Proper pop-up windows, so OAuth logins finish signing in
 - [ ] Saved logins, off by default and never in private tabs
@@ -335,6 +387,11 @@ What makes the built-in browser pleasant enough to use every day.
 - **Mega links**, trimming clips before saving, site bypass rules as data
   files.
 - **osprey-core inside BM Aegis** as a library. The two apps stay separate.
+- **Ladybird's engine instead of the system one.** It would make BM
+  Osprey independent of Microsoft's and Apple's engines, and Ladybird has
+  the multi process design above. It is in alpha, has no Windows build
+  yet, and Tauri's web view layer (wry) has no way to use it. Worth a new
+  look once it runs on Windows.
 
 ## Out of scope
 

@@ -34,6 +34,8 @@
     <symbol id="i-max" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
     <symbol id="i-restore" viewBox="0 0 24 24"><rect x="5.5" y="8.5" width="10" height="10" rx="1.5"/><path d="M8.5 8.5V6.5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4h11l-2.5 4L17 12H6"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   </defs>
 </svg>
@@ -92,6 +94,7 @@
       <video id="preview-video" controls playsinline></video>
       <div class="preview-bar"><span id="preview-title"></span><button class="chip" id="preview-close">Close</button></div>
     </div>
+    <div class="tools-note" id="tools-note" hidden></div>
     <p class="panel-intro" id="media-intro"></p>
     <div id="media-groups"></div>
   </section>
@@ -175,9 +178,11 @@
                 <option value="cloudflare">Cloudflare 1.1.1.1</option>
                 <option value="quad9">Quad9</option>
                 <option value="google">Google</option>
+                <option value="own">My own server</option>
               </select>
             </span>
             <span class="mode-desc">Full speed. Your ISP can no longer read which sites you look up. Sites still see your IP address.</span>
+            <input class="field" id="dns-own" spellcheck="false" placeholder="https://example.com/dns-query" aria-label="Address of your own DNS-over-HTTPS server" hidden>
           </label>
           <label class="mode" data-mode="warp">
             <input type="radio" name="mode" value="warp">
@@ -215,9 +220,22 @@
           <span><svg><use href="#i-shield"/></svg>Block ads and trackers</span>
           <input type="checkbox" class="sw" id="block-ads">
         </label>
+        <label class="switch-row" title="Global Privacy Control. Some laws, for example in California and Colorado, make sites respect it.">
+          <span><svg><use href="#i-flag"/></svg>Ask sites not to sell or share my data</span>
+          <input type="checkbox" class="sw" id="gpc">
+        </label>
+        <div class="switch-row search-row">
+          <label for="search-engine"><svg><use href="#i-search"/></svg>Search with</label>
+          <select class="field" id="search-engine"></select>
+        </div>
+        <div class="search-own" id="search-own" hidden>
+          <input class="field" id="search-custom" spellcheck="false" placeholder="https://example.com/search?q=%s" aria-label="Your search address, with %s where the words go">
+          <button class="btn" id="search-custom-go">Save</button>
+          <span class="fine" id="search-custom-note">Put %s where the words go.</span>
+        </div>
         <dl class="stats" id="stats"></dl>
         <button class="btn wide" id="clear-data">Clear cookies and site data</button>
-        <p class="fine">Private tabs keep nothing after they close. WebRTC, which can leak your real address, is off in private tabs and in every tab while WARP, a VPN or Tor is on. Whatever the route, it fails closed: if it is down, nothing is sent. Downloads always leave through the same route as your tabs.</p>
+        <p class="fine">Private tabs keep nothing after they close and always ask sites not to sell or share your data. WebRTC, which can leak your real address, is off in private tabs and in every tab while WARP, a VPN or Tor is on. Whatever the route, it fails closed: if it is down, nothing is sent. Downloads always leave through the same route as your tabs.</p>
       </div>
     </div>
   </section>
@@ -316,10 +334,14 @@
       <h3>About</h3>
       <p>BM Osprey <span id="about-version"></span>. Finds the media a page plays and saves it.</p>
       <div class="box">
+        <div class="opt"><div><strong>Use yt-dlp and Deno</strong><small id="tools-choice">Checking</small></div><input type="checkbox" class="sw" id="set-tools" aria-label="Use yt-dlp and Deno"></div>
         <div class="opt"><div><strong>yt-dlp</strong><small id="tool-ytdlp">Checking</small></div></div>
         <div class="opt"><div><strong>Deno</strong><small id="tool-deno">Checking</small></div></div>
-        <div class="opt"><div><small id="tool-report">BM Osprey keeps both up to date by itself, once a day.</small></div><button class="btn" id="tools-update">Update now</button></div>
+        <div class="opt"><div><small id="tool-report"></small></div><button class="btn" id="tools-update">Update now</button></div>
       </div>
+      <h3 class="small">What BM Osprey contacts by itself</h3>
+      <p>Pages you open and files you save are yours. These are the only other addresses, and each goes through the route you chose.</p>
+      <div class="box outside" id="outside-list"></div>
       <h3 class="small">Move your settings</h3>
       <p>One JSON file with every setting here. Scripts and tabs are not in it.</p>
       <div class="box">

@@ -28,9 +28,10 @@
   <!-- No script and no hash sign on purpose. Tauri applies the app's
        security policy to this data: page and writes it back unescaped,
        so a hash sign would cut the page short. The address bar above
-       takes web addresses. This box searches. -->
-  <form action="https://duckduckgo.com/" method="get">
-    <input name="q" autofocus placeholder="Search privately with DuckDuckGo" spellcheck="false" autocomplete="off">
+       takes web addresses. This box searches with the engine chosen in
+       Settings: the app fills in the words in capitals. -->
+  <form action="SEARCH_ACTION" method="get">
+    <input name="SEARCH_FIELD" autofocus placeholder="Search privately with SEARCH_NAME" spellcheck="false" autocomplete="off"><!--SEARCH_HIDDEN-->
   </form>
   <p class="note"><b>Private tab.</b> Cookies, history and site data from this tab are gone when you close it, and WebRTC, camera and microphone are off so it cannot leak your real address. Downloads you save stay on disk.</p>
   <div class="keys">

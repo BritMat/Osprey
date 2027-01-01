@@ -44,6 +44,15 @@ pub enum Step {
     AlreadyCurrent,
 }
 
+/// How far a tool download has come, for a progress bar.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Fetching {
+    pub tool: String,
+    pub got: u64,
+    /// The size, when the server says.
+    pub total: Option<u64>,
+}
+
 #[derive(Debug)]
 pub struct Report {
     pub tool: String,
@@ -150,8 +159,13 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String> {
     Ok(response.text().await?)
 }
 
-/// Saves a download and returns its SHA-256.
-async fn download(client: &reqwest::Client, url: &str, to: &Path) -> Result<String> {
+/// Saves a download and returns its SHA-256. `on` hears how far it got.
+async fn download(
+    client: &reqwest::Client,
+    url: &str,
+    to: &Path,
+    on: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) -> Result<String> {
     let mut response = client.get(url).send().await?;
     let status = response.status();
     if !status.is_success() {
@@ -160,11 +174,14 @@ async fn download(client: &reqwest::Client, url: &str, to: &Path) -> Result<Stri
             url: url.to_string(),
         });
     }
+    let size = response.content_length();
     let mut file = tokio::fs::File::create(to).await?;
     let mut hash = Sha256::new();
     let mut total = 0u64;
+    on(0, size);
     while let Some(chunk) = response.chunk().await? {
         total += chunk.len() as u64;
+        on(total, size);
         if total > MAX_DOWNLOAD {
             return Err(Error::Unsupported(format!(
                 "{url} is larger than expected, stopped"
@@ -204,7 +221,12 @@ fn make_runnable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn install(client: &reqwest::Client, dir: &Path, src: &Source) -> Result<Step> {
+async fn install(
+    client: &reqwest::Client,
+    dir: &Path,
+    src: &Source,
+    on: &(dyn Fn(Fetching) + Send + Sync),
+) -> Result<Step> {
     tokio::fs::create_dir_all(dir).await?;
     let binary = dir.join(&src.binary);
     let marker = dir.join(format!("{}.sha256", src.binary));
@@ -224,7 +246,14 @@ async fn install(client: &reqwest::Client, dir: &Path, src: &Source) -> Result<S
     let part = dir.join(format!("{}.part", src.binary));
     let new = dir.join(format!("{}.new", src.binary));
     let replaced = async {
-        let got = download(client, &src.url, &part).await?;
+        let tell = |got, total| {
+            on(Fetching {
+                tool: src.binary.clone(),
+                got,
+                total,
+            })
+        };
+        let got = download(client, &src.url, &part, &tell).await?;
         if got != wanted {
             return Err(Error::Unsupported(format!(
                 "{} failed its checksum, it was not installed",
@@ -271,7 +300,23 @@ fn is_due(last: Option<u64>, now: u64) -> bool {
 /// Installs what is missing, and looks for updates once a day. Does nothing
 /// when neither is needed, unless `force` is set. One tool failing does not
 /// stop the other, and the next check tries again.
+/// True when every tool is in the tools folder.
+pub fn installed(home: &Path) -> bool {
+    let dir = tools_dir(home);
+    sources().iter().all(|s| dir.join(&s.binary).is_file())
+}
+
 pub async fn refresh(home: &Path, client: &reqwest::Client, force: bool) -> Vec<Report> {
+    refresh_with(home, client, force, &|_| {}).await
+}
+
+/// `refresh`, telling `on` how each download is coming along.
+pub async fn refresh_with(
+    home: &Path,
+    client: &reqwest::Client,
+    force: bool,
+    on: &(dyn Fn(Fetching) + Send + Sync),
+) -> Vec<Report> {
     let dir = tools_dir(home);
     let stamp = dir.join("last-check");
     let list = sources();
@@ -286,7 +331,9 @@ pub async fn refresh(home: &Path, client: &reqwest::Client, force: bool) -> Vec<
     for src in &list {
         reports.push(Report {
             tool: src.binary.clone(),
-            result: install(client, &dir, src).await.map_err(|e| e.to_string()),
+            result: install(client, &dir, src, on)
+                .await
+                .map_err(|e| e.to_string()),
         });
     }
     if reports.iter().all(|r| r.result.is_ok()) {
@@ -415,15 +462,20 @@ mod tests {
         let (base, hits) =
             serve(vec![("/file", b"one".to_vec()), ("/sums", listing(b"one"))]).await;
         let src = source(&base, false);
-        let step = install(&client, dir.path(), &src).await.unwrap();
+        let heard = std::sync::Mutex::new(Vec::new());
+        let on = |f: Fetching| heard.lock().unwrap().push((f.tool, f.got, f.total));
+        let step = install(&client, dir.path(), &src, &on).await.unwrap();
         assert_eq!(step, Step::Installed);
+        let heard = heard.into_inner().unwrap();
+        assert_eq!(heard.first(), Some(&("tool".to_string(), 0, Some(3))));
+        assert_eq!(heard.last(), Some(&("tool".to_string(), 3, Some(3))));
         assert_eq!(std::fs::read(dir.path().join("tool")).unwrap(), b"one");
-        let step = install(&client, dir.path(), &src).await.unwrap();
+        let step = install(&client, dir.path(), &src, &|_| {}).await.unwrap();
         assert_eq!(step, Step::AlreadyCurrent);
         assert_eq!(hits.load(Ordering::SeqCst), 1, "not downloaded again");
 
         let (base, _) = serve(vec![("/file", b"two".to_vec()), ("/sums", listing(b"two"))]).await;
-        let step = install(&client, dir.path(), &source(&base, false))
+        let step = install(&client, dir.path(), &source(&base, false), &|_| {})
             .await
             .unwrap();
         assert_eq!(step, Step::Updated);
@@ -439,9 +491,14 @@ mod tests {
             ("/sums", listing(b"expected")),
         ])
         .await;
-        let err = install(&reqwest::Client::new(), dir.path(), &source(&base, false))
-            .await
-            .unwrap_err();
+        let err = install(
+            &reqwest::Client::new(),
+            dir.path(),
+            &source(&base, false),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("checksum"), "{err}");
         assert_eq!(std::fs::read(dir.path().join("tool")).unwrap(), b"old");
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
@@ -456,11 +513,14 @@ mod tests {
             ("/sums", b"nothing useful".to_vec()),
         ])
         .await;
-        assert!(
-            install(&reqwest::Client::new(), dir.path(), &source(&base, false))
-                .await
-                .is_err()
-        );
+        assert!(install(
+            &reqwest::Client::new(),
+            dir.path(),
+            &source(&base, false),
+            &|_| {}
+        )
+        .await
+        .is_err());
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert!(!dir.path().join("tool").exists());
     }
@@ -480,9 +540,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = zip_with("tool", b"program");
         let (base, _) = serve(vec![("/sums", listing(&archive)), ("/file", archive)]).await;
-        install(&reqwest::Client::new(), dir.path(), &source(&base, true))
-            .await
-            .unwrap();
+        install(
+            &reqwest::Client::new(),
+            dir.path(),
+            &source(&base, true),
+            &|_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(dir.path().join("tool")).unwrap(), b"program");
         assert!(!dir.path().join("tool.part").exists());
     }
@@ -492,11 +557,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = zip_with("../../evil", b"x");
         let (base, _) = serve(vec![("/sums", listing(&archive)), ("/file", archive)]).await;
-        assert!(
-            install(&reqwest::Client::new(), dir.path(), &source(&base, true))
-                .await
-                .is_err()
-        );
+        assert!(install(
+            &reqwest::Client::new(),
+            dir.path(),
+            &source(&base, true),
+            &|_| {}
+        )
+        .await
+        .is_err());
         assert!(!dir.path().join("tool").exists());
     }
 }
