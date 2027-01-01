@@ -103,8 +103,20 @@ In the BM Osprey folder (`%APPDATA%\bm-osprey` on Windows):
   Page test reports (`--probe-page`) list which headers a page sent, never
   cookie values.
 
-The download list is not saved yet, so it is empty after a restart.
-Saving it is planned (roadmap v0.5).
+- `downloads.json`, the download list, so it is still there after a
+  restart. A finished download keeps its name, place and size, not its
+  address or page. An unfinished one keeps what it needs to carry on: the
+  address, the page it came from and the headers the player sent, but
+  never cookies or a sign in header. Those are read from the browser again
+  when it carries on. The newest 200 finished ones are kept. Downloads
+  from private tabs are never written. Settings, Downloads has a switch
+  (Remember the list), and turning it off deletes the file.
+
+Next to a file that is still downloading there is a small `.osprey.json`
+with its address, size and version, so the rest can be added later. It is
+removed when the download ends, and so are the pieces of a stream. After
+Cancel you can still resume, so they stay until you take the download off
+the list.
 
 ## What it cannot hide
 

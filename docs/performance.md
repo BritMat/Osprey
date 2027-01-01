@@ -33,6 +33,62 @@ The numbers depend on the machine. Compare runs from the same machine only.
 
 ## Results
 
+### 30 Dec 2026, Linux cloud machine (the rebuild)
+
+x86_64, 2 cores, 8 GB RAM. The old version (v0.3.0-14-g91947b1, branch
+`v0.4-solid`) was built and measured again on the same machine half an hour
+before, so the two can be compared. Downloads measured at `b734b17`, the
+app one commit later.
+
+| Server | What | Tool | Time | Speed | CPU | Peak memory |
+|---|---|---|---|---|---|---|
+| full speed | file | osprey get | 0.22 s | 1147 MB/s | 0.22 s | 30 MB |
+| full speed | file | curl (1 connection) | 0.22 s | 1150 MB/s | 0.18 s | 10 MB |
+| full speed | file | aria2 (8 connections) | 0.55 s | 466 MB/s | 0.30 s | 23 MB |
+| full speed | HLS | osprey get | 1.03 s | 84 MB/s | 1.09 s | 85 MB |
+| full speed | HLS | ffmpeg -c copy | 0.43 s | 201 MB/s | 0.49 s | 62 MB |
+| full speed | DASH | osprey get | 1.03 s | 84 MB/s | 0.90 s | 81 MB |
+| full speed | DASH | ffmpeg -c copy | 0.32 s | 267 MB/s | 0.31 s | 57 MB |
+| 4 MB/s per connection | file | osprey get | 7.99 s | 32 MB/s | 0.39 s | 27 MB |
+| 4 MB/s per connection | file | curl (1 connection) | 63.98 s | 4 MB/s | 0.35 s | 10 MB |
+| 4 MB/s per connection | file | aria2 (8 connections) | 8.14 s | 31 MB/s | 0.34 s | 23 MB |
+| 4 MB/s per connection | HLS | osprey get | 4.06 s | 21 MB/s | 1.38 s | 84 MB |
+| 4 MB/s per connection | HLS | ffmpeg -c copy | 11.97 s | 7 MB/s | 0.75 s | 62 MB |
+| 4 MB/s per connection | DASH | osprey get | 3.89 s | 22 MB/s | 1.09 s | 79 MB |
+| 4 MB/s per connection | DASH | ffmpeg -c copy | 21.25 s | 4 MB/s | 0.52 s | 59 MB |
+
+Downloads take the same time and memory as in the old version, within the
+swing between runs.
+
+| App | Ready after, old | new | Memory, old | new | Idle CPU, old | new |
+|---|---|---|---|---|---|---|
+| Cold start, new tab page | 1463 ms | 1028 ms | 505 MB | 511 MB | 4.1 % | 4.0 % |
+| Warm start, new tab page | 1022 ms | 995 ms | 507 MB | 514 MB | 4.2 % | 4.5 % |
+| 1 tab open | 1018 ms | 1055 ms | 490 MB | 492 MB | 0.5 % | 0.2 % |
+| 5 tabs open | 999 ms | 958 ms | 752 MB | 755 MB | 0.4 % | 0.1 % |
+| 10 tabs open | 1053 ms | 1053 ms | 1074 MB | 1080 MB | 0.3 % | 0.3 % |
+| 10 tabs from last time, 9 asleep | 1020 ms | 1092 ms | 491 MB | 494 MB | 0.1 % | 0.2 % |
+
+Each start was measured once, so the times swing by a tenth of a second or
+more. Read them as "no slower", not as faster. Memory is 2 to 7 MB higher.
+`bm-osprey` is 22.9 MB, 0.4 MB more, and `osprey` 15.1 MB.
+
+What makes the new tab page use CPU when idle was a guess in the first run
+and is measured now:
+
+- It is the blinking cursor. Without focus in the search box the page uses
+  0.1 %.
+- The first version of the new page used 9 %, twice the old one. The cause
+  was `position: fixed`, which makes WebKit repaint more for each blink.
+  With `absolute` it looks the same and uses 4 %. The interface checks now
+  refuse a fixed element on that page.
+- Hiding the cursor with `caret-color` does not help, WebKit repaints
+  anyway. A read-only box does (0.1 %), but the first letter typed could
+  get lost with some keyboards, so that is not done.
+
+This is with a processor doing the drawing. A PC with a graphics card may
+differ, and Windows uses another engine. Neither was measured.
+
 ### 7 Dec 2026, Linux cloud machine (first baseline)
 
 x86_64, 2 cores, 8 GB RAM. BM Osprey v0.3.0-7-gccbf7cc-dirty. Builds: `osprey`, `bm-osprey`.

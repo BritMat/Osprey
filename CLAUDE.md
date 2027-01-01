@@ -31,7 +31,9 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
   `inspect.rs` (checks a candidate with the server: qualities, size,
   resolution, length, junk filtering), `hls/` (playlist parser and piece
   downloader, AES, missing-piece tolerance), `direct.rs` (multi
-  connection file download with resume), `limit.rs` (shared speed limit),
+  connection file download with resume), `names.rs` (a running download
+  holds its file name and its pieces folder, so two never write into one),
+  `limit.rs` (shared speed limit),
   `gateway.rs` (local SOCKS gateway every tab and download goes through:
   direct, DNS over HTTPS, WARP, VPN proxy, Tor, ad blocking, fails
   closed), `filter.rs` (uBlock/EasyList via the adblock crate),
@@ -51,7 +53,10 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
     `src/capture_linux.rs` are the engine hooks
   - `src/media.rs` Media panel state, server checks, pop-up rules
   - `src/downloads.rs` download manager (queue, pause, resume, retry,
-    speed and time left)
+    speed and time left). `src/player.rs` is what a request looks like
+    (identity, headers, cookies), `src/dlstore.rs` the list kept between
+    runs (`downloads.json`, never cookies, never private downloads),
+    `src/partmap.rs` which parts have arrived, in 96 cells
   - `src/preview.rs` local preview server for the panel's player, and for
     card pictures (`/i/`, images only, nothing else is fetched)
   - `src/prefs.rs` the settings page: what it shows and changes, export
@@ -67,7 +72,13 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
   - `ui/` the browser chrome (plain HTML, CSS, JS, no framework). The look
     comes from `osprey/design/mockup.html`: keep its `:root` tokens and
     themes in `ui/app.css`,
-    `ui/vendor/hls.min.js` for stream previews
+    `ui/vendor/hls.min.js` for stream previews. The scripts load in order:
+    `base.js` (shared helpers and state), `downloads.js` (side list and
+    downloads page), `quick.js` (address bar and Ctrl+K), `app.js` (the
+    rest). A page is its own web view on top of the interface, so nothing
+    can float over it: hide it or move it down with the `layout` command.
+    `newtab.html` is also the private start page, where it travels inside
+    a `data:` address, so no hash sign may appear in it
 - `dev.bat` the Windows dev tool, `RUN-CHECKS.bat` makes a results zip.
 - `scripts/dev_server.py` local test server with Range support.
 - `scripts/measure.py` measures downloads (next to curl, aria2, ffmpeg) and
@@ -77,8 +88,9 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
   its own tab.
 - `scripts/ui-preview/` runs the real interface in a browser with a fake app
   (`mock.js`) and checks it (`check.js`): screenshots, lost clicks, idle
-  animations, keyboard, names, contrast. Needs Node and Playwright. Run it
-  after any change to `ui/`.
+  animations, keyboard, names, contrast, and an axe scan of every screen in
+  every theme. Needs Node, Playwright and axe-core. Run it after any change
+  to `ui/`.
 - `scripts/test_userscripts.py` runs the MIT scripts in
   `samples/test/scripts` and prints PASS or FAIL. `--real` also runs the third
   party scripts in `samples/userscripts`, which are on Bristo's machine only,
@@ -211,18 +223,28 @@ episode links if needed.
 10. **Developer mode** switch: no size or type filters, show the drop
     reason on every item, download anything, no "already downloaded" lock.
 
-Where it stands on 7 Dec 2026: items 1, 2, 3, 5 and 6 are done. Item 4 is
+Where it stands on 30 Dec 2026: items 1, 2, 3, 5 and 6 are done. Item 4 is
 done except previewing a download that is still running. Item 7 has its
 groups, but Images and Subtitles stay empty because nothing collects them
 yet. Items 8, 9, 10 and the rest of 4 and 7 are in ROADMAP.md, v0.7. From
 v0.4 on, ROADMAP.md sets the order: v0.4 prove and measure, v0.5 downloads
-like 1DM+, v0.6 private by default, v0.7 grabber like 1DM+, v0.8 light and
+like 1DM+ (the part about never losing a download is mostly done, in
+0.4.0), v0.6 private by default, v0.7 grabber like 1DM+, v0.8 light and
 fast, v0.9 browser comforts, v1.0 ready for everyone.
 
 Out of scope: anything that removes DRM (Widevine and similar).
 
 ## Known gaps
 
+- The December 2026 rebuild (downloads that survive a restart, the
+  downloads page, the quick bar, the new tab page) ran in the real app on
+  Linux under Xvfb only. Windows is compiled and tested by CI, nobody has
+  looked at it there.
+- Tauri takes no calls from a `data:` page, so the private start page asks
+  for its shortcuts by going to `https://shortcut.invalid/ACTION`, which
+  `on_navigation` stops. Seen working on WebKitGTK, not tried on WebView2.
+- One start of the real app under Xvfb showed an unpainted interface. It
+  did not come back in later starts, and why is not known.
 - bypass.vip's paid API has never been called. The address and `x-api-key`
   come from the code of their own web page (`assets/js/scripts.js`), not from
   documentation, and no key was at hand. A local test checks what BM Osprey

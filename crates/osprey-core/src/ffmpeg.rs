@@ -33,6 +33,8 @@ async fn run(args: Vec<OsString>) -> Result<()> {
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
         .args(&args)
         .stdin(Stdio::null())
+        // A cancelled download must not leave ffmpeg working on it.
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| {

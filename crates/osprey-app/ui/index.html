@@ -36,6 +36,12 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></symbol>
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4h11l-2.5 4L17 12H6"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3M13 4h7v7M20 4l-9 9"/></symbol>
+    <symbol id="i-bin" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l1 12.5h8L17 7M10.5 11v5M13.5 11v5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h7l4.5 4.5v11a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5zM13.5 4v4.5H18"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17" cy="15.5" r="2.5"/><path d="M10 17.5V6.5L19.5 4.5v11"/></symbol>
+    <symbol id="i-tab" viewBox="0 0 24 24"><path d="M3.5 18.5v-11A1.5 1.5 0 0 1 5 6h5.5l1.5 3h7a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 20H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   </defs>
 </svg>
@@ -60,8 +66,9 @@
     <button class="ib" id="reload" title="Reload (F5)"><svg><use href="#i-reload"/></svg></button>
 
     <form class="address" id="address-form" autocomplete="off">
-      <span class="private-badge" id="private-badge">Private</span>
-      <input id="address" spellcheck="false" placeholder="Search or type a web address">
+      <span class="private-badge">Private</span>
+      <input id="address" spellcheck="false" placeholder="Search or type a web address" title="Address, search, tabs and actions (Ctrl+L, Ctrl+K)" role="combobox" aria-expanded="false" aria-controls="quick-list" aria-autocomplete="list" aria-label="Address, search, tabs and actions">
+      <span class="address-view" id="address-view" aria-hidden="true"></span>
     </form>
 
     <button class="route-pill" id="route-pill" title="Network route">
@@ -75,9 +82,14 @@
   </div>
 </header>
 
+<!-- The list under the address bar. The page moves down to make room. -->
+<div class="quick" id="quick" role="region" aria-label="Quick bar" hidden>
+  <ul id="quick-list" role="listbox" aria-label="Matches"></ul>
+</div>
+
 <main class="content">
   <div class="content-empty">
-    <div class="wordmark">BM&nbsp;Osprey</div>
+    <div class="wordmark" aria-hidden="true">BM&nbsp;Osprey</div>
   </div>
 </main>
 
@@ -100,10 +112,11 @@
   </section>
 
   <section class="panel-body" data-section="downloads">
-    <div class="panel-row">
-      <p class="panel-intro" id="dl-where">Saved to Downloads / BM Osprey</p>
-      <button class="chip" id="open-folder"><svg><use href="#i-folder"/></svg>Open</button>
+    <div class="panel-row dl-top">
+      <button class="chip" id="open-page"><svg><use href="#i-list"/></svg>All downloads</button>
+      <button class="chip" id="open-folder"><svg><use href="#i-folder"/></svg>Open folder</button>
     </div>
+    <div id="dl-before"></div>
     <div class="dl-list" id="dl-list"></div>
   </section>
 
@@ -241,10 +254,40 @@
   </section>
 </aside>
 
+<!-- The downloads page: opens over the web page, like the settings. -->
+<section class="app-page" id="downloads" aria-label="Downloads" hidden>
+  <nav class="nav" aria-label="Show">
+    <h2 tabindex="-1">Downloads</h2>
+    <div id="dl-filters"></div>
+  </nav>
+  <div class="pane dl-page">
+    <div class="totals">
+      <div class="totals-now"><strong id="total-speed"></strong><span id="total-words"></span></div>
+      <canvas id="speed-graph" aria-hidden="true" hidden></canvas>
+      <label class="totals-limit">Speed limit
+        <select class="field speed-limit">
+            <option value="0">None</option><option value="256">256 KB/s</option><option value="512">512 KB/s</option>
+            <option value="1024">1 MB/s</option><option value="2048">2 MB/s</option><option value="5120">5 MB/s</option><option value="10240">10 MB/s</option>
+        </select></label>
+    </div>
+    <div class="dl-tools">
+      <input class="field" id="dl-find" type="search" spellcheck="false" placeholder="Find a download" aria-label="Find a download">
+      <select class="field" id="dl-sort" aria-label="Order"><option value="new">Newest first</option><option value="name">By name</option><option value="size">Biggest first</option></select>
+      <span class="gap"></span>
+      <button class="btn" id="all-pause" data-all="pause"><svg><use href="#i-pause"/></svg>Pause all</button>
+      <button class="btn" id="all-resume" data-all="resume"><svg><use href="#i-play"/></svg>Resume all</button>
+      <button class="btn" id="all-clear" data-all="clear">Clear finished</button>
+      <button class="btn" id="page-folder"><svg><use href="#i-folder"/></svg>Open folder</button>
+    </div>
+    <div id="page-before"></div>
+    <div class="dl-rows" id="dl-rows"></div>
+  </div>
+</section>
+
 <!-- Settings: opens over the page, like a browser's own settings tab. -->
-<section class="settings" id="settings" hidden>
+<section class="app-page" id="settings" aria-label="Settings" hidden>
   <nav class="nav" id="settings-nav">
-    <h2>Settings</h2>
+    <h2 tabindex="-1">Settings</h2>
     <button data-sec="downloads" class="on"><svg><use href="#i-down"/></svg>Downloads</button>
     <button data-sec="performance"><svg><use href="#i-bolt"/></svg>Performance</button>
     <button data-sec="privacy"><svg><use href="#i-shield"/></svg>Privacy and network</button>
@@ -261,16 +304,18 @@
       <p>Where files go and how hard BM Osprey pulls them.</p>
       <div class="box">
         <div class="opt"><div><strong>Save to</strong><small>Type the full path of a folder. It is made if it is not there.</small></div>
-          <input class="field" id="set-dir" size="30" spellcheck="false"><button class="btn" id="set-dir-go">Save</button><button class="btn" id="set-dir-open">Open</button></div>
+          <input class="field" id="set-dir" size="30" spellcheck="false" aria-label="Save to"><button class="btn" id="set-dir-go">Save</button><button class="btn" id="set-dir-open">Open</button></div>
         <div class="opt"><div><strong>Download style</strong><small>Natural fetches like the page's own player, with its cookies and headers, a few connections and short pauses. Fast uses more connections and no pauses, and is easier for a site to notice.</small></div>
-          <select class="field" id="set-style"><option value="natural">Natural</option><option value="fast">Fast</option></select></div>
+          <select class="field" id="set-style" aria-label="Download style"><option value="natural">Natural</option><option value="fast">Fast</option></select></div>
         <div class="opt"><div><strong>Speed limit</strong><small>Shared by all downloads</small></div>
-          <select class="field" id="speed-limit">
+          <select class="field speed-limit" aria-label="Speed limit">
             <option value="0">None</option><option value="256">256 KB/s</option><option value="512">512 KB/s</option>
             <option value="1024">1 MB/s</option><option value="2048">2 MB/s</option><option value="5120">5 MB/s</option><option value="10240">10 MB/s</option>
           </select></div>
         <div class="opt"><div><strong>Downloads at the same time</strong><small>The rest wait their turn</small></div>
-          <select class="field" id="set-parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></div>
+          <select class="field" id="set-parallel" aria-label="Downloads at the same time"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></div>
+        <div class="opt"><div><strong>Remember the list</strong><small>Names, places and sizes of finished files, and what unfinished ones need to carry on. Kept on this computer, never for private tabs. Turning it off deletes what was kept.</small></div>
+          <input type="checkbox" class="sw" id="set-remember" aria-label="Remember the download list"></div>
       </div>
     </div>
 
@@ -279,11 +324,11 @@
       <p>Memory, CPU and disk.</p>
       <div class="box">
         <div class="opt"><div><strong>Put background tabs to sleep</strong><small>A sleeping tab frees its memory and wakes where it was when you open it. Private tabs never sleep.</small></div>
-          <select class="field" id="set-sleep"><option value="0">Never</option><option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="20">After 20 minutes</option><option value="30">After 30 minutes</option><option value="60">After an hour</option></select></div>
+          <select class="field" id="set-sleep" aria-label="Put background tabs to sleep"><option value="0">Never</option><option value="5">After 5 minutes</option><option value="10">After 10 minutes</option><option value="20">After 20 minutes</option><option value="30">After 30 minutes</option><option value="60">After an hour</option></select></div>
         <div class="opt" data-engine><div><strong>Hardware acceleration</strong><small>Turn off if video flickers. Needs a restart.</small></div>
-          <input type="checkbox" class="sw" id="set-gpu"></div>
+          <input type="checkbox" class="sw" id="set-gpu" aria-label="Hardware acceleration"></div>
         <div class="opt" data-engine><div><strong>Cache size</strong><small id="cache-used">Pages and pictures kept on disk to load faster. Needs a restart.</small></div>
-          <select class="field" id="set-cache"><option value="0">Web engine default</option><option value="100">100 MB</option><option value="250">250 MB</option><option value="500">500 MB</option><option value="1000">1 GB</option></select>
+          <select class="field" id="set-cache" aria-label="Cache size"><option value="0">Web engine default</option><option value="100">100 MB</option><option value="250">250 MB</option><option value="500">500 MB</option><option value="1000">1 GB</option></select>
           <button class="btn" id="cache-clear">Clear cache</button></div>
       </div>
     </div>
@@ -298,7 +343,7 @@
       <h3>Ad and content filters</h3>
       <p>The same lists uBlock Origin uses. They block ads and trackers in every tab and keep ads out of the Media panel.</p>
       <div class="box">
-        <div class="opt"><div><strong>Block ads and trackers</strong></div><input type="checkbox" class="sw" id="filters-ads"></div>
+        <div class="opt"><div><strong>Block ads and trackers</strong></div><input type="checkbox" class="sw" id="filters-ads" aria-label="Block ads and trackers"></div>
       </div>
       <div class="box" id="lists"></div>
       <p><button class="btn primary" id="lists-update">Update lists now</button> <span class="fine" id="lists-result"></span></p>
@@ -326,7 +371,7 @@
             <button class="sw-theme t-slate" data-theme="slate" title="Slate"></button>
           </div></div>
         <div class="opt"><div><strong>Reduce effects</strong><small>No glow, shadows or animation. Uses less CPU and GPU.</small></div>
-          <input type="checkbox" class="sw" id="set-calm"></div>
+          <input type="checkbox" class="sw" id="set-calm" aria-label="Reduce effects"></div>
       </div>
     </div>
 
@@ -345,7 +390,7 @@
       <h3 class="small">Move your settings</h3>
       <p>One JSON file with every setting here. Scripts and tabs are not in it.</p>
       <div class="box">
-        <div class="opt"><div><strong>Include the bypass.vip key</strong><small>Off unless you need it on the other computer</small></div><input type="checkbox" class="sw" id="export-key"></div>
+        <div class="opt"><div><strong>Include the bypass.vip key</strong><small>Off unless you need it on the other computer</small></div><input type="checkbox" class="sw" id="export-key" aria-label="Include the bypass.vip key"></div>
         <div class="opt"><div><small id="export-result">The file is saved in your download folder.</small></div>
           <button class="btn primary" id="export-go">Export settings</button>
           <label class="btn" for="import-file">Import</label><input type="file" id="import-file" accept=".json,application/json" hidden></div>
@@ -354,8 +399,8 @@
       <div class="box licences">
         <div class="opt"><div><strong>BM Osprey</strong><small>MIT licence, Bristo Mathew</small></div></div>
         <div class="opt"><div><strong>hls.js</strong><small>Apache 2.0, plays stream previews</small></div></div>
-        <div class="opt"><div><strong>yt-dlp</strong><small>Unlicense, downloaded on first start</small></div></div>
-        <div class="opt"><div><strong>Deno</strong><small>MIT, downloaded on first start</small></div></div>
+        <div class="opt"><div><strong>yt-dlp</strong><small>Unlicense, downloaded only after you say yes</small></div></div>
+        <div class="opt"><div><strong>Deno</strong><small>MIT, downloaded only after you say yes</small></div></div>
         <div class="opt"><div><strong>Rust libraries</strong><small>Each under its own licence, listed in the source code</small></div></div>
       </div>
     </div>
@@ -367,6 +412,9 @@
   <i data-dir="North"></i><i data-dir="South"></i><i data-dir="West"></i><i data-dir="East"></i>
   <i data-dir="NorthWest"></i><i data-dir="NorthEast"></i><i data-dir="SouthWest"></i><i data-dir="SouthEast"></i>
 </div>
+<script src="base.js"></script>
+<script src="downloads.js"></script>
+<script src="quick.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

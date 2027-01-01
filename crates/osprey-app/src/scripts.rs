@@ -26,7 +26,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Notify};
 use url::Url;
 
-use crate::{downloads, emit_ui, label_of, media, probe, start_download, AppState, Res};
+use crate::{downloads, emit_ui, label_of, media, player, probe, start_download, AppState, Res};
 
 const BOOTSTRAP_JS: &str = include_str!("../scripts/userscripts.js");
 
@@ -531,7 +531,7 @@ async fn fetch_following(
         }
         if !a.anonymous && !has_cookie {
             let label = label_of(tab);
-            let cookies = downloads::tab_cookies(app, Some(&label), url.as_str()).await;
+            let cookies = player::tab_cookies(app, Some(&label), url.as_str()).await;
             if !cookies.is_empty() {
                 req = req.header(reqwest::header::COOKIE, cookies);
             }

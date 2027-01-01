@@ -404,6 +404,33 @@ pub(crate) async fn download_pieces(
     .await
 }
 
+/// Pieces are saved by number, so the ones from an earlier run are only
+/// good while the list of pieces is still the same. A site can send another
+/// list for the same address, with other ads in it for example. The lengths
+/// of the pieces tell: their addresses often change from visit to visit.
+async fn keep_pieces_of_this_list(seg_dir: &Path, pl: &MediaPlaylist) -> Result<()> {
+    let lengths: Vec<String> = pl
+        .segments
+        .iter()
+        .map(|s| format!("{:.3}", s.duration))
+        .collect();
+    let now = format!(
+        "{} {:016x}",
+        lengths.len(),
+        crate::fnv1a(&lengths.join(" "))
+    );
+    let note = seg_dir.join("list.txt");
+    let before = fs::read_to_string(&note).await.ok();
+    if before.as_deref() == Some(now.as_str()) {
+        return Ok(());
+    }
+    if before.is_some() {
+        fs::remove_dir_all(seg_dir).await?;
+        fs::create_dir_all(seg_dir).await?;
+    }
+    write_atomic(&note, now.as_bytes()).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn download_media(
     clients: &Clients,
@@ -418,6 +445,7 @@ async fn download_media(
     let client = clients.first();
     let seg_dir = work_dir.join(format!("{name}_segments"));
     fs::create_dir_all(&seg_dir).await?;
+    keep_pieces_of_this_list(&seg_dir, pl).await?;
 
     // fMP4 streams start with an init section. Collect each distinct one.
     let mut maps: Vec<parser::InitMap> = Vec::new();
@@ -461,7 +489,9 @@ async fn download_media(
                 .await
                 .map(|m| m.len() > 0)
                 .unwrap_or(false);
-            if !reusable {
+            if reusable {
+                progress_ref(Progress::Have { at: i as u64, n: 1 });
+            } else {
                 if opts.natural {
                     // Small random gaps, like a player filling its buffer.
                     tokio::time::sleep(natural_gap(i)).await;
@@ -511,8 +541,8 @@ async fn download_media(
                         return;
                     }
                 }
+                progress_ref(Progress::Advance { at: i as u64, n: 1 });
             }
-            progress_ref(Progress::Advance(1));
         })
         .await;
     progress(Progress::Finish);

@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -155,8 +154,10 @@ impl Meta {
             .collect()
     }
 
-    /// True when the script runs on `url`.
-    pub fn applies(&self, url: &str) -> bool {
+    /// True when the script runs on `url`. The page does this check itself
+    /// with the same patterns, so only the tests ask here.
+    #[cfg(test)]
+    fn applies(&self, url: &str) -> bool {
         let url = url.split('#').next().unwrap_or(url);
         let hit = |p: &String| compile(p).is_some_and(|r| r.is_match(url));
         self.include_patterns().iter().any(hit) && !self.exclude_patterns().iter().any(hit)
@@ -225,8 +226,9 @@ pub fn is_local_host(host: &str) -> bool {
     }
 }
 
-fn compile(pattern: &str) -> Option<Regex> {
-    RegexBuilder::new(pattern)
+#[cfg(test)]
+fn compile(pattern: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(pattern)
         .case_insensitive(true)
         .build()
         .ok()

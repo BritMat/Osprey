@@ -250,19 +250,13 @@ fn decode_web_url(s: &str) -> Option<Url> {
         if let Some(u) = parse_web_url(&text) {
             return Some(u);
         }
-        let next = percent_decode(&text);
+        let next = crate::percent_decode(&text);
         if next == text {
             return None;
         }
         text = next;
     }
     None
-}
-
-fn percent_decode(s: &str) -> String {
-    percent_encoding::percent_decode_str(s)
-        .decode_utf8_lossy()
-        .into_owned()
 }
 
 fn decode_base64_url(s: &str) -> Option<Url> {
@@ -347,7 +341,7 @@ fn target_in_path(u: &Url) -> Option<Url> {
         .iter()
         .filter_map(|m| lower.find(m))
         .min()?;
-    let mut text = percent_decode(&path[at + 1..]);
+    let mut text = crate::percent_decode(&path[at + 1..]);
     // A browser folds `https://a` in a path to `https:/a`.
     for scheme in ["https:/", "http:/"] {
         if text.starts_with(scheme) && !text[scheme.len()..].starts_with('/') {

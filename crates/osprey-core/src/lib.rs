@@ -1,5 +1,5 @@
 //! osprey-core is the engine behind BM Osprey. It has no UI of its own, so the
-//! CLI, a future desktop app and BM Aegis can all share it.
+//! command line tool and the browser share it.
 //!
 //! The usual entry point is [`fetch`], which probes a URL, picks the right
 //! strategy (multi connection download or HLS assembly) and hands the
@@ -17,6 +17,7 @@ pub mod gateway;
 pub mod hls;
 pub mod inspect;
 pub mod limit;
+pub mod names;
 pub mod outside;
 pub mod privacy;
 pub mod probe;
@@ -91,7 +92,7 @@ pub struct FetchOptions {
 }
 
 /// The sound for a video that has none of its own.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeparateAudio {
     pub url: String,
     pub kind: MediaKind,
@@ -112,39 +113,72 @@ pub async fn fetch(url: &str, opts: &FetchOptions, progress: ProgressFn) -> Resu
     match info.kind {
         MediaKind::Direct => {
             let name = info.filename.clone().unwrap_or_else(|| "download".into());
-            let dest = resolve_output(opts.output.as_deref(), &sanitize_filename(&name)).await?;
-            direct::download(&clients, &info, &dest, &opts.direct, progress).await?;
-            Ok(dest)
+            let wanted = resolve_output(opts.output.as_deref(), &sanitize_filename(&name)).await?;
+            let about = info.clone();
+            let dest =
+                names::claim_file(wanted, move |p| direct::leftover_for(&about, p)).await?;
+            progress(Progress::Place {
+                file: dest.path.clone(),
+                leftovers: direct::leftovers(&dest.path),
+            });
+            direct::download(&clients, &info, &dest.path, &opts.direct, progress).await?;
+            Ok(dest.path.clone())
         }
-        MediaKind::Hls => {
+        MediaKind::Hls | MediaKind::Dash => {
             let stem = sanitize_filename(&stream_name(&info.final_url));
-            let dest = resolve_output(opts.output.as_deref(), &format!("{stem}.mp4")).await?;
-            let parent = dest.parent().map(Path::to_path_buf).unwrap_or_default();
-            let work = work_dir(&parent, &work_key(url, &opts.hls));
-
-            let out =
-                hls::download(&clients, &info.final_url, &work, &opts.hls, progress.clone()).await?;
-            finish_stream(&out, &dest, &work, progress).await
-        }
-        MediaKind::Dash => {
-            let stem = sanitize_filename(&stream_name(&info.final_url));
-            let dest = resolve_output(opts.output.as_deref(), &format!("{stem}.mp4")).await?;
-            let parent = dest.parent().map(Path::to_path_buf).unwrap_or_default();
-            let work = work_dir(&parent, &work_key(url, &opts.hls));
-            let out = dash::download(
-                &clients,
-                &info.final_url,
-                &work,
-                &opts.hls,
-                &opts.direct,
-                progress.clone(),
-            )
-            .await?;
-            finish_stream(&out, &dest, &work, progress).await
+            let key = work_key(url, &opts.hls);
+            let place = Place::new(opts, &format!("{stem}.mp4"), &key, &progress).await?;
+            let out = if info.kind == MediaKind::Hls {
+                hls::download(
+                    &clients,
+                    &info.final_url,
+                    &place.work.path,
+                    &opts.hls,
+                    progress.clone(),
+                )
+                .await?
+            } else {
+                dash::download(
+                    &clients,
+                    &info.final_url,
+                    &place.work.path,
+                    &opts.hls,
+                    &opts.direct,
+                    progress.clone(),
+                )
+                .await?
+            };
+            finish_stream(&out, &place, progress).await
         }
         MediaKind::Page => Err(Error::Unsupported(format!(
             "{url} is a web page, not media. Try `osprey sniff` to list the media on it or `osprey bypass` if it is a short link"
         ))),
+    }
+}
+
+/// The names a stream holds while it runs: the file it becomes, and the
+/// folder its pieces are in until then.
+struct Place {
+    dest: names::Claim,
+    work: names::Claim,
+}
+
+impl Place {
+    async fn new(
+        opts: &FetchOptions,
+        default_name: &str,
+        key: &str,
+        progress: &ProgressFn,
+    ) -> Result<Self> {
+        let wanted = resolve_output(opts.output.as_deref(), default_name).await?;
+        let parent = wanted.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dest = names::claim_file(wanted, direct::leftover_for_stream).await?;
+        let work = names::claim_folder(work_dir(&parent, key));
+        progress(Progress::Place {
+            file: dest.path.clone(),
+            leftovers: vec![work.path.clone()],
+        });
+        Ok(Self { dest, work })
     }
 }
 
@@ -160,16 +194,15 @@ async fn fetch_joined(
     let clients = client::build_clients(&opts.request)?;
     let stem = sanitize_filename(&stream_name(url));
     let default_name = format!("{stem}.{}", audio.ext);
-    let dest = resolve_output(opts.output.as_deref(), &default_name).await?;
-    let parent = dest.parent().map(Path::to_path_buf).unwrap_or_default();
-    let work = work_dir(&parent, url);
+    let place = Place::new(opts, &default_name, &work_key(url, &opts.hls), &progress).await?;
+    let work = &place.work.path;
     let video = fetch_track(&clients, url, &work.join("video"), opts, &progress).await?;
     let audio = fetch_track(&clients, &audio.url, &work.join("audio"), opts, &progress).await?;
     let out = hls::HlsOutput {
         video,
         audio: Some(audio),
     };
-    finish_stream(&out, &dest, &work, progress).await
+    finish_stream(&out, &place, progress).await
 }
 
 /// Saves one track in `dir`, and returns where it landed.
@@ -227,15 +260,24 @@ async fn fetch_track(
 /// Turns finished tracks into the final file.
 async fn finish_stream(
     out: &hls::HlsOutput,
-    dest: &Path,
-    work: &Path,
+    place: &Place,
     progress: ProgressFn,
 ) -> Result<PathBuf> {
+    let (dest, work) = (&place.dest.path, &place.work.path);
     if ffmpeg::is_available().await {
-        progress(Progress::Status("joining the pieces with ffmpeg".into()));
+        progress(Progress::Joining);
+        // Made in the work folder and moved out when it is whole, so half a
+        // video never carries the finished name.
+        let mut name = std::ffi::OsString::from("joined.");
+        name.push(dest.extension().unwrap_or("mp4".as_ref()));
+        let joined = work.join(name);
         let merged = match &out.audio {
-            Some(audio) => ffmpeg::mux(&out.video, audio, dest).await,
-            None => ffmpeg::remux(&out.video, dest).await,
+            Some(audio) => ffmpeg::mux(&out.video, audio, &joined).await,
+            None => ffmpeg::remux(&out.video, &joined).await,
+        };
+        let merged = match merged {
+            Ok(()) => tokio::fs::rename(&joined, dest).await.map_err(Error::from),
+            Err(e) => Err(e),
         };
         match merged {
             Ok(()) => {
@@ -245,7 +287,7 @@ async fn finish_stream(
             Err(e) => {
                 // Like 1DM's fallback: keep the joined raw stream,
                 // which most players open, rather than lose it.
-                let _ = tokio::fs::remove_file(dest).await;
+                let _ = tokio::fs::remove_file(&joined).await;
                 let saved = keep_raw(out, dest, work).await?;
                 progress(Progress::Status(format!(
                     "ffmpeg could not make an MP4 ({e}), so the raw stream was kept"
@@ -277,13 +319,16 @@ async fn keep_raw(out: &hls::HlsOutput, dest: &Path, work: &Path) -> Result<Path
     } else {
         dest.with_extension(raw_ext)
     };
-    tokio::fs::rename(&out.video, &video_dest).await?;
+    let free = |path| names::claim_file(path, |_| names::Leftover::None);
+    let video_dest = free(video_dest).await?;
+    tokio::fs::rename(&out.video, &video_dest.path).await?;
     if let Some(audio) = &out.audio {
         let a_ext = audio.extension().and_then(|e| e.to_str()).unwrap_or("ts");
-        tokio::fs::rename(audio, dest.with_extension(format!("audio.{a_ext}"))).await?;
+        let audio_dest = free(dest.with_extension(format!("audio.{a_ext}"))).await?;
+        tokio::fs::rename(audio, &audio_dest.path).await?;
     }
     let _ = tokio::fs::remove_dir_all(work).await;
-    Ok(video_dest)
+    Ok(video_dest.path.clone())
 }
 
 /// Picks a readable name for a stream. Playlists are usually called
@@ -313,6 +358,14 @@ fn stream_name(url: &str) -> String {
         }
     }
     "video".into()
+}
+
+/// Turns `%20` style codes back into text. Anything that is not a proper
+/// code stays as it is.
+pub(crate) fn percent_decode(s: &str) -> String {
+    percent_encoding::percent_decode_str(s)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 /// Makes a name safe on Windows, macOS and Linux.
@@ -360,35 +413,11 @@ async fn resolve_output(output: Option<&Path>, default_name: &str) -> Result<Pat
             tokio::fs::create_dir_all(parent).await?;
         }
     }
-    Ok(unique_path(path).await)
-}
-
-/// Adds " (1)", " (2)" and so on instead of overwriting a finished file.
-async fn unique_path(path: PathBuf) -> PathBuf {
-    if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        return path;
-    }
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file")
-        .to_string();
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
-    for n in 1.. {
-        let candidate = path.with_file_name(format!("{stem} ({n}){ext}"));
-        if !tokio::fs::try_exists(&candidate).await.unwrap_or(false) {
-            return candidate;
-        }
-    }
-    unreachable!()
+    Ok(path)
 }
 
 /// Stable hash used to name the resume folder for a URL.
-fn fnv1a(s: &str) -> u64 {
+pub(crate) fn fnv1a(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
     })

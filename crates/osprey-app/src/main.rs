@@ -18,11 +18,14 @@ mod capture;
 mod capture_linux;
 #[cfg(windows)]
 mod capture_win;
+mod dlstore;
 mod downloads;
 mod extensions;
 #[cfg(target_os = "linux")]
 mod linux_layout;
 mod media;
+mod partmap;
+mod player;
 mod prefs;
 mod preview;
 mod probe;
@@ -43,11 +46,11 @@ use serde::{Deserialize, Serialize};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{
-    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Url, Webview,
+    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, RunEvent, Url, Webview,
     WebviewUrl, WindowEvent,
 };
 
-use downloads::{BrowserIdentity, DownloadRequest};
+use player::{BrowserIdentity, DownloadRequest};
 use settings::{AppSettings, DownloadStyle, NetMode, ToolsChoice};
 
 /// Tab strip (40) + toolbar (46).
@@ -58,7 +61,7 @@ const SNIFFER_JS: &str = include_str!("../scripts/sniffer.js");
 const PRIVATE_JS: &str = include_str!("../scripts/private.js");
 const WEBRTC_GUARD_JS: &str = include_str!("../scripts/webrtc-guard.js");
 const GPC_JS: &str = include_str!("../scripts/gpc.js");
-const PRIVATE_NEWTAB_HTML: &str = include_str!("../ui/newtab-private.html");
+const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
 
 #[derive(Debug, Clone, Serialize)]
 struct Tab {
@@ -72,6 +75,10 @@ struct Tab {
     media: usize,
     #[serde(skip)]
     last_active: Instant,
+    /// The page that loaded last. `url` is already the next one from the
+    /// moment an address is typed.
+    #[serde(skip)]
+    page: String,
     /// The script version this tab's web view was built with.
     #[serde(skip)]
     script_gen: u64,
@@ -109,6 +116,8 @@ struct AppState {
     panel_open: Mutex<bool>,
     /// The settings page is open and covers the tabs.
     covered: Mutex<bool>,
+    /// How far the page is moved down for the list under the address bar.
+    drop: Mutex<f64>,
     /// Engine settings as they were at start up, the same for every tab.
     engine_start: prefs::EngineStart,
     tor_addr: Mutex<Option<String>>,
@@ -192,11 +201,12 @@ fn text_url(target: &str) -> Url {
 /// The browser's own new tab page. Built as a full URL so the search
 /// address can ride after # (a plain file path would not allow it).
 fn new_tab_url(private: bool, st: &AppState) -> WebviewUrl {
-    let (template, name) = {
+    let (template, name, theme) = {
         let s = st.settings.lock().expect("settings");
         (
             search::template(&s.search, s.search_custom.as_deref()),
             search::name(&s.search, s.search_custom.as_deref()),
+            s.theme.clone(),
         )
     };
     if private {
@@ -214,14 +224,16 @@ fn new_tab_url(private: bool, st: &AppState) -> WebviewUrl {
     let hash: String = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("se", &template)
         .append_pair("name", name)
+        .append_pair("theme", &theme)
         .finish();
     u.set_fragment(Some(&hash));
     WebviewUrl::CustomProtocol(u)
 }
 
-/// The private new tab page as one self-contained data: address. It has
-/// no script, so the app's strict security policy does not stop it, and
-/// its search box is a plain form for the chosen engine.
+/// The private new tab page as one self-contained data: address, made from
+/// the normal one. It has no script, so the app's strict security policy
+/// does not stop it, and its search box is a plain form for the chosen
+/// engine.
 fn private_new_tab_url(template: &str, name: &str) -> Url {
     let f = search::form(template, name);
     let attr = |v: &str| {
@@ -242,11 +254,20 @@ fn private_new_tab_url(template: &str, name: &str) -> Url {
             )
         })
         .collect();
-    let html = PRIVATE_NEWTAB_HTML
-        .replace("SEARCH_ACTION", &attr(&f.action))
-        .replace("SEARCH_FIELD", &attr(&f.field))
-        .replace("SEARCH_NAME", &attr(&f.name))
-        .replace("<!--SEARCH_HIDDEN-->", &hidden);
+    let html = NEWTAB_HTML
+        .replace(
+            "<html lang=\"en\">",
+            "<html lang=\"en\" data-theme=\"private\">",
+        )
+        .replace("<title>New tab</title>", "<title>Private tab</title>")
+        .replace("https://duckduckgo.com/", &attr(&f.action))
+        .replace("name=\"q\"", &format!("name=\"{}\"", attr(&f.field)))
+        .replace(
+            "Search with DuckDuckGo",
+            &format!("Search privately with {}", attr(&f.name)),
+        )
+        .replace("</form>", &format!("{hidden}</form>"))
+        .replace("<script src=\"newtab.js\"></script>", "");
     let mut encoded = String::with_capacity(html.len() * 2);
     for b in html.bytes() {
         if b.is_ascii_alphanumeric() || b" -_.~!*'()/:;,=".contains(&b) {
@@ -385,6 +406,7 @@ fn restore_session(app: &AppHandle) -> bool {
                     sleeping: true,
                     media: 0,
                     last_active: Instant::now(),
+                    page: String::new(),
                     script_gen: 0,
                 },
             );
@@ -469,11 +491,12 @@ fn content_bounds(app: &AppHandle) -> (LogicalPosition<f64>, LogicalSize<f64>) {
     };
     let size = window_size(app);
     let e = edge(app);
+    let top = TOP_HEIGHT + *st.drop.lock().expect("drop");
     (
-        LogicalPosition::new(e, TOP_HEIGHT),
+        LogicalPosition::new(e, top),
         LogicalSize::new(
             (size.width - panel - 2.0 * e).max(240.0),
-            (size.height - TOP_HEIGHT - e).max(120.0),
+            (size.height - top - e).max(120.0),
         ),
     )
 }
@@ -649,8 +672,33 @@ fn open_webview(app: &AppHandle, id: u32, target: WebviewUrl, private: bool) -> 
     Ok(())
 }
 
+/// The shortcut the private new tab page asks for. It is a `data:` page, and
+/// Tauri takes no calls from those, so `sniffer.js` goes to an address that
+/// cannot exist instead. `shown` is what the tab shows now, empty for the
+/// app's own pages: from any other page this is an ordinary address.
+fn start_page_shortcut<'a>(shown: &str, u: &'a Url) -> Option<&'a str> {
+    let ours = shown.is_empty() && u.host_str() == Some("shortcut.invalid");
+    ours.then(|| u.path().trim_start_matches('/'))
+}
+
 fn on_navigation(app: &AppHandle, id: u32, u: &Url) -> bool {
     let st = app.state::<AppState>();
+    let shown = st
+        .tabs
+        .lock()
+        .expect("tabs")
+        .map
+        .get(&id)
+        .map(|t| t.url.clone());
+    if let Some(action) = shown.and_then(|s| start_page_shortcut(&s, u)) {
+        // Not from inside this event: closing the tab here would remove the
+        // web view that is still asking.
+        let (app, action) = (app.clone(), action.to_string());
+        tauri::async_runtime::spawn(async move {
+            let _ = shortcut(&app, id, &action);
+        });
+        return false;
+    }
     st.scripts.new_page(id);
     scripts::emit_scripts(app);
     let handle = app.clone();
@@ -685,16 +733,21 @@ fn on_page_load(app: &AppHandle, id: u32, event: PageLoadEvent, u: &Url) {
             return;
         };
         let shown = display_url(u);
-        let changed = t.url != shown;
-        t.url = shown;
         t.loading = event == PageLoadEvent::Started;
+        // Only the start says a page is new. Leaving a page that is still
+        // loading ends it with the next page's address already on it.
+        let new_page = t.loading && t.page != shown;
+        if new_page {
+            t.page.clone_from(&shown);
+        }
+        t.url = shown;
         if is_internal(u) {
             t.title = "New tab".into();
         }
-        event == PageLoadEvent::Started && changed
+        new_page
     };
     if new_page {
-        st.media.clear_tab(id);
+        st.media.new_page(id, u.as_str());
         media::emit_media(app, id);
     }
     if event == PageLoadEvent::Finished && matches!(u.scheme(), "http" | "https") {
@@ -792,6 +845,7 @@ fn create_tab(app: &AppHandle, url: Option<String>, private: bool) -> Res<u32> {
                 sleeping: false,
                 media: 0,
                 last_active: Instant::now(),
+                page: String::new(),
                 script_gen: 0,
             },
         );
@@ -946,26 +1000,43 @@ fn start_download(
         track: target.track,
         ext: target.ext,
     };
-    let (out, how) = {
-        let s = st.settings.lock().expect("settings");
-        let circuits = if s.net == NetMode::Tor {
-            s.tor_circuits
-        } else {
-            0
-        };
-        (
-            probe::download_dir().unwrap_or_else(|| s.downloads_dir()),
-            downloads::How {
-                style: s.download_style,
-                circuits,
-            },
-        )
-    };
-    let id = st
-        .downloads
-        .start(app.clone(), req, st.gateway.proxy_url(), out, how);
+    let out = probe::download_dir()
+        .unwrap_or_else(|| st.settings.lock().expect("settings").downloads_dir());
+    let id = st.downloads.start(app.clone(), req, out);
     emit_ui(app, "downloads", st.downloads.snapshot());
     id
+}
+
+/// How a download that starts or carries on now reaches the internet.
+fn download_setup(app: &AppHandle) -> (String, player::How) {
+    let st = app.state::<AppState>();
+    let s = st.settings.lock().expect("settings");
+    let circuits = if s.net == NetMode::Tor {
+        s.tor_circuits
+    } else {
+        0
+    };
+    (
+        st.gateway.proxy_url(),
+        player::How {
+            style: s.download_style,
+            circuits,
+        },
+    )
+}
+
+/// An awake tab that is not private. Those share one cookie store.
+fn any_normal_tab(app: &AppHandle) -> Option<Webview> {
+    let ids: Vec<u32> = {
+        let st = app.state::<AppState>();
+        let tabs = st.tabs.lock().expect("tabs");
+        tabs.order
+            .iter()
+            .filter(|id| tabs.map.get(id).is_some_and(|t| !t.private))
+            .copied()
+            .collect()
+    };
+    ids.into_iter().find_map(|id| tab_webview(app, id))
 }
 
 // ---------------------------------------------------------------------
@@ -1224,9 +1295,17 @@ async fn tab_text_mode(app: AppHandle, id: u32, on: bool) -> Res<()> {
 }
 
 #[tauri::command]
-async fn layout(app: AppHandle, panel_open: bool, covered: Option<bool>) -> Res<()> {
+async fn layout(
+    app: AppHandle,
+    panel_open: bool,
+    covered: Option<bool>,
+    drop: Option<f64>,
+) -> Res<()> {
     let st = app.state::<AppState>();
     *st.panel_open.lock().expect("panel") = panel_open;
+    if let Some(d) = drop {
+        *st.drop.lock().expect("drop") = d.clamp(0.0, 400.0);
+    }
     if let Some(c) = covered {
         *st.covered.lock().expect("covered") = c;
         let active = st.tabs.lock().expect("tabs").active;
@@ -1615,7 +1694,7 @@ async fn media_preview(
         .get(&tab)
         .cloned()
         .unwrap_or_default();
-    let req = downloads::DownloadRequest {
+    let req = DownloadRequest {
         url: target.url.clone(),
         kind: target.kind,
         page: item.page.clone(),
@@ -1631,8 +1710,8 @@ async fn media_preview(
         track: None,
         ext: None,
     };
-    let cookies = downloads::cookies_for(&app, &req).await;
-    let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = player::cookies_for(&app, &req).await;
+    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     // DASH plays through HLS playlists made from its manifest.
     if target.kind == MediaKind::Dash {
@@ -1695,7 +1774,7 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         .get(&tab)
         .cloned()
         .unwrap_or_default();
-    let req = downloads::DownloadRequest {
+    let req = DownloadRequest {
         url: url.clone(),
         kind: MediaKind::Direct,
         page,
@@ -1711,8 +1790,8 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         track: None,
         ext: None,
     };
-    let cookies = downloads::cookies_for(&app, &req).await;
-    let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = player::cookies_for(&app, &req).await;
+    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     Ok(st.preview.open_image(client, &url))
 }
@@ -1736,9 +1815,51 @@ async fn download_pause(app: AppHandle, id: u32) -> Res<()> {
 #[tauri::command]
 async fn download_resume(app: AppHandle, id: u32) -> Res<()> {
     let st = app.state::<AppState>();
-    st.downloads.resume(app.clone(), id)?;
+    st.downloads.resume(&app, id)?;
     emit_ui(&app, "downloads", st.downloads.snapshot());
     Ok(())
+}
+
+/// Takes a download off the list, with what an unfinished one left on disk.
+#[tauri::command]
+async fn download_remove(app: AppHandle, id: u32) -> Res<()> {
+    let st = app.state::<AppState>();
+    st.downloads.remove(id);
+    emit_ui(&app, "downloads", st.downloads.snapshot());
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AllAction {
+    Pause,
+    Resume,
+    Clear,
+}
+
+/// Pause, resume or clear the whole list at once.
+#[tauri::command]
+async fn download_all(app: AppHandle, action: AllAction) -> Res<()> {
+    let st = app.state::<AppState>();
+    match action {
+        AllAction::Pause => st.downloads.pause_all(),
+        AllAction::Resume => st.downloads.resume_all(&app),
+        AllAction::Clear => st.downloads.clear_ended(),
+    }
+    emit_ui(&app, "downloads", st.downloads.snapshot());
+    Ok(())
+}
+
+/// Opens the page a download came from, to pick the video there again when
+/// its link has run out.
+#[tauri::command]
+async fn download_page(app: AppHandle, id: u32) -> Res<()> {
+    let (page, private) = app
+        .state::<AppState>()
+        .downloads
+        .page_of(id)
+        .ok_or("the page of this download is not known")?;
+    create_tab(&app, Some(page), private).map(|_| ())
 }
 
 /// Opens a finished download with the system's player.
@@ -1846,9 +1967,13 @@ async fn clear_browsing_data(app: AppHandle) -> Res<()> {
 
 #[tauri::command]
 async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<()> {
-    let Some(id) = id_of(webview.label()) else {
-        return Ok(());
-    };
+    match id_of(webview.label()) {
+        Some(id) => shortcut(&app, id, &action),
+        None => Ok(()),
+    }
+}
+
+fn shortcut(app: &AppHandle, id: u32, action: &str) -> Res<()> {
     let st = app.state::<AppState>();
     // A page could call this itself. Allow a human pace only.
     {
@@ -1866,21 +1991,26 @@ async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<(
         .map
         .get(&id)
         .is_some_and(|t| t.private);
-    match action.as_str() {
+    match action {
         "new_tab" => {
-            create_tab(&app, None, private)?;
+            create_tab(app, None, private)?;
         }
         "new_private_tab" => {
-            create_tab(&app, None, true)?;
+            create_tab(app, None, true)?;
         }
-        "close_tab" => close_tab(&app, id),
-        "focus_address" => {
+        "close_tab" => close_tab(app, id),
+        "focus_address" | "quick" => {
             if let Some(ui) = app.get_webview("ui") {
                 let _ = ui.set_focus();
             }
-            emit_ui(&app, "focus-address", ());
+            let event = if action == "quick" {
+                "quick"
+            } else {
+                "focus-address"
+            };
+            emit_ui(app, event, ());
         }
-        "downloads" => emit_ui(&app, "toggle-panel", "downloads"),
+        "downloads" => emit_ui(app, "toggle-panel", "downloads"),
         "next_tab" | "prev_tab" => {
             let next = {
                 let tabs = st.tabs.lock().expect("tabs");
@@ -1895,7 +2025,7 @@ async fn tab_shortcut(app: AppHandle, webview: Webview, action: String) -> Res<(
                 })
             };
             if let Some(n) = next {
-                activate(&app, n);
+                activate(app, n);
             }
         }
         _ => {}
@@ -2136,7 +2266,11 @@ fn main() {
             ))?;
 
             let extensions_on = cfg!(windows) && !extensions::list(&home).is_empty();
-            let downloads = Arc::new(downloads::Manager::default());
+            let own_list = (!probe::active()).then(|| home.clone());
+            let downloads = Arc::new(downloads::Manager::new(
+                own_list,
+                settings.remember_downloads,
+            ));
             downloads.limit.set(u64::from(settings.speed_limit_kbps) * 1024);
             downloads.set_parallel(usize::from(settings.parallel_downloads));
             let engine_start = prefs::EngineStart::from(&settings);
@@ -2156,6 +2290,7 @@ fn main() {
                 extensions_on,
                 panel_open: Mutex::new(false),
                 covered: Mutex::new(false),
+                drop: Mutex::new(0.0),
                 engine_start,
                 tor_addr: Mutex::new(tor),
                 shortcut_times: Mutex::new(Vec::new()),
@@ -2227,6 +2362,9 @@ fn main() {
             media_download,
             probe_preview,
             download_cancel,
+            download_remove,
+            download_all,
+            download_page,
             download_open_folder,
             download_pause,
             download_resume,
@@ -2263,8 +2401,13 @@ fn main() {
             scripts::script_menu_run,
             scripts::script_answer
         ])
-        .run(tauri::generate_context!())
-        .expect("BM Osprey browser failed to start");
+        .build(tauri::generate_context!())
+        .expect("BM Osprey browser failed to start")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<AppState>().downloads.save();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -2327,9 +2470,18 @@ mod tests {
         // No script at all, so a strict security policy cannot break it.
         assert!(!u.as_str().to_ascii_lowercase().contains("%3cscript"));
         assert!(u.as_str().contains("duckduckgo.com"));
-        assert!(!u.as_str().contains("SEARCH_"), "every marker is filled in");
+        assert!(u.as_str().contains("data-theme=%22private%22"));
         // Tauri rewrites data: pages unescaped, so a hash sign would cut it short.
-        assert!(!PRIVATE_NEWTAB_HTML.contains('#'));
+        assert!(!NEWTAB_HTML.contains('#'));
+    }
+
+    #[test]
+    fn only_the_start_page_asks_for_shortcuts_by_address() {
+        let u = Url::parse("https://shortcut.invalid/quick").unwrap();
+        assert_eq!(start_page_shortcut("", &u), Some("quick"));
+        assert_eq!(start_page_shortcut("https://example.com/", &u), None);
+        let other = Url::parse("https://example.com/quick").unwrap();
+        assert_eq!(start_page_shortcut("", &other), None);
     }
 
     #[test]

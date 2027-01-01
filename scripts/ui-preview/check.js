@@ -1,7 +1,7 @@
 // Checks the real BM Osprey interface in a browser, with the fake app from
 // mock.js. No build needed. Needs Node and Playwright with Chromium:
 //
-//   npm i -g playwright && npx playwright install chromium
+//   npm i -g playwright axe-core && npx playwright install chromium
 //   node scripts/ui-preview/check.js OUT_FOLDER
 //
 // Writes screenshots and report.json to OUT_FOLDER and prints PASS or FAIL
@@ -10,6 +10,9 @@
 const path = require('path');
 const fs = require('fs');
 const { chromium } = require('playwright');
+// The accessibility scanner. Without it that check fails and says so.
+let axe = '';
+try { axe = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'); } catch { /* not installed */ }
 
 const root = path.resolve(__dirname, '..', '..');
 // OSPREY_UI points at another ui folder, for comparing with an older copy.
@@ -160,6 +163,177 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.close();
   }
 
+  // ---- the downloads page ----
+  {
+    const { page, errors } = await open(browser, { width: 1280, height: 800 });
+    const names = () => page.$$eval('#dl-rows .dl .name', (n) => n.map((x) => x.textContent.split(' ')[0]));
+    const last = (cmd) => page.evaluate((c) => window.__osprey.calls.filter((x) => x.cmd === c).at(-1)?.args, cmd);
+    await page.click('#dl-btn');
+    await page.click('#open-page');
+    await page.waitForTimeout(80);
+    const covered = await last('layout');
+    const order = await names();
+    check('the downloads page opens over the web page, what still goes first', covered.covered === true && order.join() === 'Perfect,Big,Jade,Ocean,Against,Raised', { covered, order });
+    await page.screenshot({ path: path.join(out, 'downloads-page.png') });
+
+    const counts = await page.$$eval('#dl-filters button', (b) => b.map((x) => x.textContent));
+    await page.click('[data-filter="done"]');
+    const done = await names();
+    await page.click('[data-filter="all"]');
+    await page.fill('#dl-find', 'raised 720');
+    const found = await names();
+    await page.fill('#dl-find', 'no such thing');
+    const none = await page.textContent('#dl-rows');
+    await page.fill('#dl-find', '');
+    check('filters count and show, and finding narrows the list', counts.join() === 'All6,In progress2,Paused1,Finished2,Failed1' && done.join() === 'Ocean,Raised' && found.join() === 'Raised' && /no such thing/.test(none), { counts, done, found, none });
+
+    // The map says where the bytes are, not only how many: eight parts that
+    // fill side by side leave at least eight stretches.
+    const map = await page.$eval('#dl-rows .dl[data-key="4"] .map i', (m) => m.style.backgroundImage);
+    check('the map shows the parts of a file and where bytes land', (map.match(/landing/g) || []).length === 8 && (map.match(/var\(--c\)/g) || []).length >= 8, { stops: (map.match(/%/g) || []).length });
+
+    // Keyboard: rows can be walked, opened, paused and removed.
+    await page.focus('#dl-rows .dl[data-key="5"]');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    const opened = await page.locator('#dl-rows .dl[data-key="4"] .details').isVisible();
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(80);
+    const paused = await last('download_pause');
+    check('a row opens with Enter and pauses with Space', opened && paused?.id === 4, { opened, paused });
+    await page.screenshot({ path: path.join(out, 'downloads-details.png') });
+
+    const notice = await page.textContent('#page-before');
+    await page.click('#page-before [data-all="resume"]');
+    await page.waitForTimeout(80);
+    const resumed = await last('download_all');
+    const gone = await page.textContent('#page-before');
+    check('downloads from last time are offered once', /1 download was not finished last time/.test(notice) && resumed.action === 'resume' && gone === '', { notice, resumed });
+
+    await page.click('#all-clear');
+    await page.waitForTimeout(80);
+    const left = await names();
+    check('Clear finished keeps the failed one', left.includes('Against') && !left.includes('Raised'), { left });
+    const spill = await page.evaluate(() => [...document.querySelectorAll('#downloads *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && r.right > innerWidth + 1; }).length);
+    check('the downloads page keeps inside the window, without errors', spill === 0 && errors.length === 0, { spill, errors });
+    await page.keyboard.press('Escape');
+    const back = await last('layout');
+    check('Escape goes back to the web page', back.covered === false && await page.locator('#downloads').isHidden());
+    await page.close();
+  }
+
+  // ---- the quick bar ----
+  {
+    const { page, errors } = await open(browser, { width: 1280, height: 800 });
+    const rows = () => page.$$eval('#quick-list .label', (n) => n.map((x) => x.textContent));
+    const last = (cmd) => page.evaluate((c) => window.__osprey.calls.filter((x) => x.cmd === c).at(-1)?.args, cmd);
+    await page.keyboard.press('Control+k');
+    await page.waitForTimeout(50);
+    const drop = await last('layout');
+    const all = await rows();
+    const list = await page.locator('#quick').boundingBox();
+    check('Ctrl+K opens the list and moves the page out of its way', drop.drop === Math.round(list.height) && all.length === 6, { drop, height: list.height, all });
+    await page.keyboard.type('demons');
+    const tabs = await rows();
+    await page.screenshot({ path: path.join(out, 'quick.png') });
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(50);
+    const to = await last('tab_activate');
+    const shut = await last('layout');
+    check('it finds an open tab and goes there', /Raised by Demons Episode 17/.test(tabs[0]) && to?.id === 2 && shut.drop === 0 && await page.locator('#quick').isHidden(), { tabs, to, shut });
+
+    await page.keyboard.press('Control+k');
+    await page.keyboard.type('pause');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(50);
+    check('it runs an action', (await last('download_all'))?.action === 'pause');
+
+    // Typed into the address bar, Enter does what it always did.
+    await page.click('#address');
+    await page.keyboard.type('demons');
+    const typed = await rows();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(50);
+    const nav = await last('tab_navigate');
+    check('typing in the address bar still searches first', /^Search DuckDuckGo for "demons"/.test(typed[0]) && nav?.input === 'demons', { typed, nav });
+
+    // The list is a real listbox for a screen reader.
+    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ArrowDown');
+    const aria = await page.evaluate(() => { const a = document.getElementById('address'); const li = document.getElementById(a.getAttribute('aria-activedescendant')); return { expanded: a.getAttribute('aria-expanded'), on: li?.getAttribute('aria-selected'), at: li?.id }; });
+    await page.keyboard.press('Escape');
+    check('the list says which row is picked', aria.expanded === 'true' && aria.on === 'true' && aria.at === 'quick-1', aria);
+    check('no script errors in the quick bar', errors.length === 0, errors);
+    await page.close();
+  }
+
+  // ---- the address when nobody types ----
+  {
+    const { page } = await open(browser, { width: 1280, height: 800 });
+    const shown = () => page.evaluate(() => { const v = document.getElementById('address-view'); return { site: v.querySelector('b')?.textContent, warn: v.querySelector('em')?.textContent || '', hidden: getComputedStyle(v).display === 'none' }; });
+    const first = await shown();
+    await page.evaluate(() => { const t = window.__osprey.tabs[0]; t.url = 'http://bank.example.evil.test/login'; window.__osprey.emit('tabs', { tabs: window.__osprey.tabs, active: 1 }); });
+    await page.waitForTimeout(50);
+    const plain = await shown();
+    await page.click('#address');
+    const typing = await shown();
+    check('the site stands out, plain http is marked, and typing shows the whole address', first.site === 'anime4i.com' && first.warn === '' && plain.site === 'bank.example.evil.test' && plain.warn === 'Not secure' && typing.hidden && await page.inputValue('#address') === 'http://bank.example.evil.test/login', { first, plain });
+    await page.close();
+  }
+
+  // ---- the new tab page ----
+  for (const theme of ['sea', 'ember', 'aurora', 'slate', 'private']) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 714 } });
+    await page.goto(ui.replace('index.html', 'newtab.html') + '#theme=' + theme + '&se=' + encodeURIComponent('https://www.startpage.com/sp/search?query=%s') + '&name=Startpage');
+    await page.waitForTimeout(100);
+    await page.screenshot({ path: path.join(out, `newtab-${theme}.png`) });
+    const v = await page.evaluate(() => ({ hint: document.getElementById('q').placeholder, focus: document.activeElement.id, moving: document.getAnimations().length, scroll: document.documentElement.scrollHeight > innerHeight, fixed: [...document.querySelectorAll('*')].filter((e) => getComputedStyle(e).position === 'fixed').length }));
+    check(`the new tab page is ready and still (${theme})`, /^Search with Startpage/.test(v.hint) && v.focus === 'q' && v.moving === 0 && !v.scroll && v.fixed === 0, v);
+    await page.close();
+  }
+
+  // The quick bar makes the page short, which lifts the horizon.
+  {
+    const page = await browser.newPage();
+    const touching = [];
+    for (const [width, height] of [[1280, 734], [1280, 470], [1920, 700], [1920, 600], [1000, 420], [3440, 1300]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(ui.replace('index.html', 'newtab.html') + '#theme=private');
+      const v = await page.evaluate(() => ({ words: document.querySelector('.if-private').getBoundingClientRect().bottom, sun: document.querySelector('.scene path').getBoundingClientRect().top }));
+      if (!(v.words > 0 && v.words < v.sun)) touching.push({ width, height, ...v });
+      if (height === 470) await page.screenshot({ path: path.join(out, 'newtab-short.png') });
+    }
+    check('the words on the new tab page stay above the sun at every size', touching.length === 0, touching);
+    await page.close();
+  }
+
+  // ---- accessibility, on every screen in every theme ----
+  {
+    const screens = {
+      'side panel': (p) => p.click('#dl-btn'),
+      downloads: async (p) => { await p.click('#dl-btn'); await p.click('#open-page'); await p.click('#dl-rows .dl[data-key="4"] .name'); },
+      media: async (p) => { await p.click('#media-btn'); await p.evaluate(() => window.__osprey.showMedia()); },
+      scripts: (p) => p.click('#scripts-btn'),
+      network: (p) => p.click('#route-pill'),
+      settings: (p) => p.click('#settings-btn'),
+      about: async (p) => { await p.click('#settings-btn'); await p.click('#settings-nav [data-sec="about"]'); },
+      'quick bar': (p) => p.keyboard.press('Control+k'),
+      'new tab': (p, theme) => p.goto(ui.replace('index.html', 'newtab.html') + '#theme=' + theme),
+    };
+    const found = [];
+    for (const theme of ['sea', 'ember', 'aurora', 'slate']) for (const [name, go] of Object.entries(screens)) {
+      const { page } = await open(browser, { width: 1280, height: 800 });
+      await page.evaluate((t) => { if (t !== 'sea') document.documentElement.dataset.theme = t; }, theme);
+      await go(page, theme);
+      await page.waitForTimeout(200);
+      await page.evaluate(axe || 'window.axe = null');
+      const bad = await page.evaluate(() => window.axe ? axe.run(document).then((r) => r.violations.flatMap((v) => v.nodes.map((n) => `${v.id} ${n.target.join(' ')}`))) : ['axe-core is not installed']);
+      found.push(...bad.map((b) => `${name}, ${theme}: ${b}`));
+      await page.close();
+    }
+    check('the accessibility scanner finds nothing on any screen', found.length === 0, found.slice(0, 5));
+  }
+
   // ---- a click across an update still counts ----
   {
     const { page, errors } = await open(browser, { width: 1280, height: 800 });
@@ -180,14 +354,14 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await cdp.send('Performance.enable');
     await page.evaluate(() => { const d = window.__osprey.downloads.find((x) => x.id === 4); d.state = 'running'; window.__osprey.tick(); });
     const m0 = Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
-    // Counts download cards built again. Numbers changing inside a card do not count.
-    const nodes0 = await page.evaluate(() => { window.__swaps = 0; new MutationObserver((r) => { for (const x of r) for (const n of x.addedNodes) if (n.classList && n.classList.contains('card')) window.__swaps++; }).observe(document.getElementById('dl-list'), { childList: true, subtree: true }); return 0; });
+    // Counts download rows built again. Numbers changing inside a row do not count.
+    const nodes0 = await page.evaluate(() => { window.__swaps = 0; new MutationObserver((r) => { for (const x of r) for (const n of x.addedNodes) if (n.classList && n.classList.contains('dl')) window.__swaps++; }).observe(document.getElementById('dl-list'), { childList: true, subtree: true }); return 0; });
     await page.waitForTimeout(5000);
     const m1 = Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
     const swaps = await page.evaluate(() => window.__swaps);
     const ms = (k) => Math.round((m1[k] - m0[k]) * 1000);
-    const per = { cards_rebuilt: swaps + nodes0, layouts: m1.LayoutCount - m0.LayoutCount, layout_ms: ms('LayoutDuration'), style_ms: ms('RecalcStyleDuration'), script_ms: ms('ScriptDuration'), busy_ms: ms('TaskDuration') };
-    check('downloads update without rebuilding the cards (5 s of updates)', per.cards_rebuilt === 0, per);
+    const per = { rows_rebuilt: swaps + nodes0, layouts: m1.LayoutCount - m0.LayoutCount, layout_ms: ms('LayoutDuration'), style_ms: ms('RecalcStyleDuration'), script_ms: ms('ScriptDuration'), busy_ms: ms('TaskDuration') };
+    check('downloads update without rebuilding the rows (5 s of updates)', per.rows_rebuilt === 0, per);
     await page.evaluate(() => window.__osprey.tick(false));
     check('no script errors', errors.length === 0, errors.slice(0, 3));
     await page.close();
@@ -209,6 +383,12 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     check('a download button stays used after the panel updates', (await calls(page, 'media_download')) === 1, { sent: await calls(page, 'media_download') });
     const panel = await page.evaluate(() => [...document.querySelectorAll('.panel-nav button')].find((b) => b.classList.contains('on'))?.dataset.panel);
     check('Media panel stays open after a download starts', panel === 'media', { panel });
+    const few = await page.locator('#media-groups .card').first().locator('.row').count();
+    await page.click('[data-more]');
+    await page.evaluate(() => window.__osprey.showMedia());
+    await page.waitForTimeout(100);
+    const every = await page.locator('#media-groups .card').first().locator('.row').count();
+    check('a video shows its best qualities, and all of them when asked', few === 3 && every === 7, { few, every });
     await page.close();
   }
 
@@ -265,12 +445,8 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.click('#dl-btn');
     await page.waitForTimeout(200);
     await page.screenshot({ path: path.join(out, 'downloads-reduced-motion.png') });
-    // The part of each bar that shows, for every download that has begun.
-    const bars = await page.evaluate(() => [...document.querySelectorAll('.barx:not(.queued)')].map((b) => {
-      const o = b.getBoundingClientRect(), r = b.querySelector('i').getBoundingClientRect();
-      return Math.round(Math.min(o.right, r.right) - Math.max(o.left, r.left));
-    }));
-    check('bars still show with reduced motion', bars.length > 0 && bars.every((w) => w > 0), { bars });
+    const maps = await page.evaluate(() => [...document.querySelectorAll('.map:not(.queued) i')].map((m) => getComputedStyle(m).backgroundImage.length));
+    check('the maps still show with reduced motion', maps.length === 3 && maps.every((n) => n > 60), { maps });
     check('no script errors with reduced motion', errors.length === 0, errors.slice(0, 3));
     await page.close();
   }

@@ -17,6 +17,7 @@ use url::Url;
 
 use crate::error::{Error, Result};
 use crate::filter::{Filters, RequestKind};
+use crate::percent_decode;
 
 #[derive(Debug, Clone)]
 pub struct TextModeOptions {
@@ -237,12 +238,63 @@ pub fn simplify(
 }
 
 /// Plain text version with numbered link references at the end, wrapped
-/// at `width` columns.
+/// at `width` columns. Addresses stay on one line, so they can be copied.
+/// No control characters are left in it: printed in a terminal, those could
+/// change its title, its colours or what is on screen (RUSTSEC-2026-0736).
 pub fn to_text(simplified_html: &str, width: usize) -> Result<String> {
-    html2text::config::plain()
+    let text = html2text::config::plain()
         .link_footnotes(true)
+        .no_link_wrapping()
         .string_from_read(simplified_html.as_bytes(), width.max(20))
-        .map_err(|e| Error::Parse(format!("could not render text: {e}")))
+        .map_err(|e| Error::Parse(format!("could not render text: {e}")))?;
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    restore_links(&mut lines);
+    lines.push(String::new());
+    Ok(without_controls(&lines.join("\n")))
+}
+
+/// A site's own words, safe to print in a terminal: every control character
+/// except tabs and line ends is left out.
+pub fn without_controls(s: &str) -> String {
+    s.chars()
+        .filter(|c| matches!(c, '\t' | '\n') || !c.is_control())
+        .collect()
+}
+
+/// html2text encodes every address in the list at the end once more, `%`,
+/// `?` and `&` included, which breaks most of them. This takes that one
+/// layer off again and only leaves control characters encoded. The list is
+/// read from its end, so a page's own text is not taken for it.
+fn restore_links(lines: &mut [String]) {
+    let mut expected = None;
+    for line in lines.iter_mut().rev() {
+        if line.is_empty() && expected.is_none() {
+            continue;
+        }
+        let entry = line
+            .strip_prefix('[')
+            .and_then(|l| l.split_once("]: "))
+            .and_then(|(n, link)| Some((n.parse::<usize>().ok()?, link)));
+        let Some((n, link)) = entry.filter(|(n, _)| *n == expected.unwrap_or(*n)) else {
+            return;
+        };
+        let mut link_now = String::with_capacity(link.len());
+        for c in percent_decode(link).chars() {
+            if c.is_control() {
+                let mut utf8 = [0; 4];
+                for b in c.encode_utf8(&mut utf8).bytes() {
+                    link_now.push_str(&format!("%{b:02X}"));
+                }
+            } else {
+                link_now.push(c);
+            }
+        }
+        *line = format!("[{n}]: {link_now}");
+        if n <= 1 {
+            return;
+        }
+        expected = Some(n - 1);
+    }
 }
 
 /// Loads a page over HTTP, or from a local file path.
@@ -369,6 +421,39 @@ mod tests {
         assert!(text.contains("Hello"));
         assert!(text.contains("https://site.test/docs/intro"), "{text}");
         assert!(!text.contains("alert"));
+    }
+
+    #[test]
+    fn plain_text_keeps_addresses_as_they_are() {
+        let html = r#"<p>[2]: 5%25 off</p><p><a href="https://a.test/a%20b?q=%C3%A9&amp;x=1#top">one</a>
+<a href="https://b.test/a/very/long/address/that/does/not/fit/on/one/line">two</a></p>"#;
+        let text = to_text(html, 40).unwrap();
+        assert!(text.contains("[2]: 5%25 off\n"), "{text}");
+        assert!(
+            text.contains("[1]: https://a.test/a%20b?q=%C3%A9&x=1#top\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "[2]: https://b.test/a/very/long/address/that/does/not/fit/on/one/line\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn plain_text_cannot_talk_to_the_terminal() {
+        let html = "<p>a&#27;[31mb\u{1b}]0;x\u{7}\u{9b}2J</p>\
+            <p><a href=\"https://a.test/&#27;]0;owned&#7;&#10;z\">link&#27;[0m</a></p>";
+        let text = to_text(html, 80).unwrap();
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("[1]: https://a.test/%1B]0;owned%07%0Az\n"),
+            "{text:?}"
+        );
     }
 
     #[test]

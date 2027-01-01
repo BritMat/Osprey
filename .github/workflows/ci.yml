@@ -49,7 +49,7 @@ jobs:
           node-version: 22
       - name: Playwright with Chromium
         run: |
-          npm install --no-save playwright@1.49.1
+          npm install --no-save playwright@1.49.1 axe-core@4.11.0
           npx playwright install --with-deps chromium
       - name: Check the interface with the fake app
         run: node scripts/ui-preview/check.js ui-check

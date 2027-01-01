@@ -1,6 +1,105 @@
 # Progress
 
-Last updated: 7 Dec 2026 (late evening), by Claude in a cloud session (no Windows build).
+Last updated: 1 Jan 2027, by Claude in a cloud session (no Windows build).
+
+## Release 0.4.0 (1 Jan 2027)
+
+Bristo asked to push the release. It holds PR #3 (roadmap), #4 (solid
+ground) and #5 (the rebuild), merged into `main` in that order with merge
+commits. Then the tag `v0.4.0` on `main` starts `release.yml`, which builds
+for four systems and takes the text from `CHANGELOG.md`. If the tag or the
+release is missing on GitHub, that is the step where it stopped.
+
+Not tried before the release: this version by hand on Windows or macOS,
+and the page test on real sites.
+
+## Rebuild, branch `v0.4-rebuild` (from 30 Dec 2026)
+
+Bristo asked to build the whole thing up again with the skills at hand: a
+clean up, a check of what can fail, and a more advanced interface. The
+branch starts from `v0.4-solid` (PR #4, still open).
+
+Done:
+
+- Clean up (slopflix). Three copies of `percent_decode` are one now, and
+  two of them were wrong: one could crash on a `%` next to a letter that
+  is not plain ASCII (nothing sends it one today), the other broke VPN
+  proxy passwords with `+` or `&`. The unused `anyhow` crate, two mockup
+  pictures, unused CSS and two test-only functions are gone or moved.
+  Every text file has LF endings now except `.bat`
+  (`.git-blame-ignore-revs`).
+- What can go wrong with a download (operational excellence). Found by
+  reading the code, the first two shown with failing tests first:
+  - Two running downloads with the same file name wrote into one file.
+    `names.rs` holds a name while a download runs.
+  - A half file was finished with bytes of another file of that name. The
+    notes next to it (`.osprey.json`) now hold the ETag and date, and the
+    rest is only added when it is the same file. That also lets a fresh
+    link to the same file carry on.
+  - A connection that closed early could pass half a file off as whole.
+  - A stream's list of pieces that changed between runs mixed old and new
+    pieces (`keep_pieces_of_this_list`).
+  - ffmpeg went on after a cancel, and half a video could carry the
+    finished name. It now works in the pieces folder and the file is moved
+    out when whole.
+  - The list was lost on exit. `dlstore.rs` keeps it in `downloads.json`,
+    without cookies, without private tabs, and without the address or page
+    of finished ones. What was running comes back paused.
+  - Two quick tries, then failed. Now six, up to a minute apart, and every
+    new byte gives them back.
+  - A stalled download kept showing its last speed, and carrying on showed
+    a burst of speed for bytes that were already there.
+  - Pieces of a cancelled download stayed on disk for good.
+- `downloads.rs` is split: `player.rs` (what a request looks like),
+  `dlstore.rs` (the saved list), `partmap.rs` (which parts have arrived).
+
+- The new interface (`crates/osprey-app/ui/`), with the four themes kept:
+  - A downloads page (`downloads.js`): the part map, speed over time,
+    details, filters, order, search, Pause all, Resume all, Clear
+    finished. The side panel keeps the short list.
+  - The quick bar on Ctrl+K (`quick.js`). A page is its own web view, so
+    nothing can float over it. The page moves down while the bar is open.
+  - The address bar shows the site first and marks plain http.
+  - A new tab page drawn in code, one scene for each theme and one for
+    private tabs. Nothing on it moves.
+  - `app.js` is split into `base.js`, `downloads.js`, `quick.js`, `app.js`.
+  - Accessibility: axe finds nothing on 9 screens in 4 themes. It is part
+    of `check.js` now and runs in CI. No screen reader was tried.
+- Tried in the real app on Linux under Xvfb, with local test files:
+  - A 108.6 MB file, killed with `kill -9` at about 25%, resumed, closed
+    at 38%, opened again and finished. Byte for byte the same file, and
+    the last run asked for exactly the missing bytes.
+  - An encrypted 3 minute HLS stream in 45 pieces with separate sound,
+    killed at 12 pieces. After the restart nothing was asked for until
+    Resume, for more than a minute. Then only the 33 missing pieces, four
+    of them from the middle on. Every frame is the same as in the stream.
+  - Cancel keeps the pieces, taking it off the list deletes them. A second
+    copy of the same name became `(1)`.
+- Faults only the real app showed, all fixed:
+  - No shortcut worked on the private start page. Tauri takes no calls
+    from a data: page (`start_page_shortcut` in `main.rs`).
+  - The Media panel kept media from the page before, after a typed address
+    and after leaving a page that was still loading. Both are as old as
+    the app (`on_page_load`, `MediaState::new_page`).
+  - The words on the new tab page met the horizon with the quick bar open.
+  - The part map showed full cells as half empty, and after a kill the
+    list remembered 0%.
+  - The new tab page used 9 % CPU when idle, twice the old one. The cause
+    was `position: fixed` (`newtab.html`). It is back at 4 %, and
+    `check.js` guards it.
+- `osprey text` let a page send codes to the terminal (RUSTSEC-2026-0736),
+  fixed with the update of html2text and `textmode::without_controls`.
+- Measured old and new on the same machine: start time, download speed and
+  idle CPU are level, memory is 2 to 7 MB higher (`docs/performance.md`).
+- A last scan for leftovers (slopscan, cargo shear, unused styles, ids,
+  functions and commands in the interface) found nothing to remove.
+
+Not tried: anything on Windows or macOS (CI compiles and tests both), a
+real site, DASH over a restart in the app (only in tests), a screen reader.
+
+Next: Bristo tries 0.4.0 on Windows, with a download from one of his usual
+sites that is closed halfway and resumed. After that ROADMAP v0.5: parts
+that split again, and connections as a number.
 
 ## v0.4 Solid ground, branch `v0.4-solid` (from 7 Dec 2026)
 

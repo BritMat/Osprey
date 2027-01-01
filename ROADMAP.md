@@ -23,17 +23,17 @@ Rules for every release:
 ## 1DM+ next to BM Osprey
 
 What 1DM+ lists in its Play Store description, its FAQ and its store
-listings, and where BM Osprey stands on 7 Dec 2026.
+listings, and where BM Osprey stands on 30 Dec 2026.
 
 | 1DM+ | BM Osprey now | Plan |
 |---|---|---|
 | Up to 32 parts per download | 4 (Natural) or 8 (Fast), split once at the start | v0.5 |
 | Parts split again to keep the speed up | No | v0.5 |
 | Up to 30 downloads at once | Up to 6 from Settings, 10 in the settings file | v0.5 |
-| Unlimited retries with a set delay | 2 automatic retries | v0.5 |
-| Pause all, start all, remove all | No | v0.5 |
+| Unlimited retries with a set delay | 6 automatic retries, up to a minute apart, given back with every new byte | v0.5 |
+| Pause all, start all, remove all | Pause all, Resume all, Clear finished | |
 | Downloads carry on when the app is closed | No | v0.5 |
-| Unfinished downloads survive a restart | No, the list is lost | v0.5 |
+| Unfinished downloads survive a restart | Yes, they come back paused | |
 | Wi-Fi only, scheduler | No | v0.5 |
 | Copy a link, get offered a download | No | v0.5, off by default |
 | Batch links with a `*` placeholder, import and export lists | No | v0.5 |
@@ -42,8 +42,8 @@ listings, and where BM Osprey stands on 7 Dec 2026.
 | Speed limit for all downloads | Yes | |
 | Speed limit for one download | No | v0.5 |
 | MD5 checksum | No | v0.5 (MD5 and SHA-256) |
-| Sort and group by type and date | No | v0.5 |
-| Notification and sound when done | No | v0.5 |
+| Sort and group by type and date | Filter by state, order by newest, name or size | v0.5 for type |
+| Notification and sound when done | A message inside the app | v0.5 |
 | Proxy with or without a password | Yes, SOCKS5 and HTTP | |
 | HLS streams with an AES key | Yes | |
 | DASH (MPD) | Yes since 0.3.0, not yet tried on real sites | v0.4 test |
@@ -162,7 +162,7 @@ Engine:
 - [ ] Connections per download as a number, 1 to 32, with Natural and Fast
       kept as quick choices
 - [ ] Up to 30 downloads at once
-- [ ] Retries with no limit and a chosen delay, as well as the current two
+- [ ] Retries with no limit and a chosen delay, as well as the current six
 - [ ] Refresh an expired link: when the server answers 403 or 410 on a
       saved address, open the page again, catch the new address, check it
       is the same file (same size, same first bytes), and carry on with the
@@ -174,11 +174,14 @@ Engine:
 
 Never lose a download:
 
-- [ ] Save the download list, so unfinished downloads come back after a
-      restart or a crash and resume
+- [x] Save the download list, so unfinished downloads come back after a
+      restart or a crash and resume (tried in the real app on Linux with
+      a plain file, killed at 25% and closed at 38%)
+- [x] Two downloads never write into one file, and a half file is only
+      finished with bytes of the same file
 - [ ] Keep downloading in the tray when the window is closed (off by
       default, with a clear tray icon)
-- [ ] Pause all, start all, remove all, clear finished
+- [x] Pause all, resume all, clear finished
 
 Planning:
 
@@ -334,8 +337,10 @@ Idle:
 
 - [ ] No timers, polling or animation when nothing is happening, checked
       with the idle CPU number. 1DM+ makes the same promise on Android
-- [ ] The new tab page used 3.5 % CPU when idle in the 0.4 baseline, a
-      plain page 0.1 %. Likely its blinking cursor, not checked yet
+- [ ] The new tab page uses 4 % CPU when idle on a machine with no
+      graphics card, a plain page 0.1 %. It is the blinking cursor in the
+      search box (measured, see `docs/performance.md`). Measure it on
+      Windows first, it may cost nothing there
 
 Done when start time, memory and idle CPU are lower than in 0.4, and
 download speed is at least that of aria2 on the local test server.
@@ -413,3 +418,7 @@ the human step on link shorteners.
   interface checks.
 - **v0.3** DASH: all three layouts, previews with sound, yt-dlp DASH
   formats, and a refusal of streams with a DRM part.
+- **v0.4** The privacy list, measurements, what fits from Ladybird, and the
+  first part of v0.5: downloads that survive a restart and never mix, a
+  downloads page, the quick bar and the new tab page. The open items under
+  v0.4 above need real sites or a Windows PC and are still to do.

@@ -21,3 +21,6 @@ samples/userscripts/
 
 # Interface check screenshots and report
 scripts/ui-preview/ui-check/
+
+# Clean up reports
+.slopflix/

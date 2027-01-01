@@ -10,7 +10,7 @@ use osprey_core::filter::{self, parse_size};
 use osprey_core::hls::{self, Playlist};
 use osprey_core::privacy::{self as privacy_mod, Privacy, Route};
 use osprey_core::settings::Settings;
-use osprey_core::textmode::{self, TextModeOptions};
+use osprey_core::textmode::{self, without_controls, TextModeOptions};
 use osprey_core::{
     build_client, bypass, ffmpeg, probe, scan_text, FetchOptions, Filters, FoundMedia, MediaKind,
     MediaRules, Progress, ProgressFn, RequestKind, RequestOptions, Unit,
@@ -577,13 +577,13 @@ async fn cmd_formats(url: &str, proxy: Option<String>) -> Result<()> {
     let found = match ytdlp::extract(&binary, url, &opts).await? {
         Outcome::Found(found) => found,
         Outcome::NotKnown(why) => {
-            println!("Nothing from yt-dlp: {why}");
+            println!("Nothing from yt-dlp: {}", without_controls(&why));
             return Ok(());
         }
     };
     println!(
         "{} ({})",
-        found.title.as_deref().unwrap_or("No title"),
+        without_controls(found.title.as_deref().unwrap_or("No title")),
         found.extractor
     );
     for f in &found.formats {
@@ -596,10 +596,11 @@ async fn cmd_formats(url: &str, proxy: Option<String>) -> Result<()> {
             let mark = if f.size_is_estimate { "about " } else { "" };
             format!("{mark}{} MB", s / 1_000_000)
         });
-        println!("  {:<12} {:<10} {:?}  {size}", f.id, track, f.kind);
+        let id = without_controls(&f.id);
+        println!("  {id:<12} {track:<10} {:?}  {size}", f.kind);
     }
     for s in &found.subtitles {
-        println!("  subtitle {}", s.language);
+        println!("  subtitle {}", without_controls(&s.language));
     }
     if found.drm_formats > 0 {
         println!("  {} DRM formats left out", found.drm_formats);
@@ -691,7 +692,7 @@ async fn cmd_probe(url: &str, req: &RequestArgs) -> Result<()> {
         println!("final URL {}", info.final_url);
     }
     if let Some(ct) = &info.content_type {
-        println!("mime      {ct}");
+        println!("mime      {}", without_controls(ct));
     }
     if let Some(s) = info.size {
         println!("size      {}", human_bytes(s));
@@ -707,13 +708,13 @@ async fn cmd_probe(url: &str, req: &RequestArgs) -> Result<()> {
         );
     }
     if let Some(name) = &info.filename {
-        println!("name      {name}");
+        println!("name      {}", without_controls(name));
     }
     for (i, v) in variants.iter().enumerate() {
-        println!("variant   [{i}] {v}");
+        println!("variant   [{i}] {}", without_controls(v));
     }
     for a in &audio {
-        println!("audio     {a}");
+        println!("audio     {}", without_controls(a));
     }
     if let Some((n, d, ended)) = segments {
         println!(
@@ -1012,7 +1013,7 @@ async fn cmd_text(
                 .with_context(|| format!("could not write {}", path.display()))?;
             println!("saved {}", path.display());
         }
-        None if html => println!("{simple}"),
+        None if html => println!("{}", without_controls(&simple)),
         None => println!("{}", textmode::to_text(&simple, width)?),
     }
     Ok(())
@@ -1109,8 +1110,10 @@ fn progress_printer() -> ProgressFn {
                 diag::line(&format!("stage {label} (total {total:?})"))
             }
             Progress::Status(msg) => diag::line(msg),
+            Progress::Joining => diag::line("joining the pieces with ffmpeg"),
             Progress::Finish => diag::line("stage finished"),
-            Progress::Advance(_) | Progress::Bytes(_) => {}
+            Progress::Place { file, .. } => diag::line(&format!("saving as {}", file.display())),
+            Progress::Have { .. } | Progress::Advance { .. } | Progress::Bytes(_) => {}
         }
         let mut slot = bar.lock().expect("progress lock");
         match event {
@@ -1138,13 +1141,22 @@ fn progress_printer() -> ProgressFn {
                 pb.enable_steady_tick(Duration::from_millis(200));
                 *slot = Some(pb);
             }
-            Progress::Advance(n) => {
+            Progress::Place { .. } => {}
+            Progress::Have { n, .. } => {
+                if let Some(pb) = slot.as_ref() {
+                    // Not done now, so it must not count as speed.
+                    pb.inc(n);
+                    pb.reset_eta();
+                }
+            }
+            Progress::Advance { n, .. } => {
                 if let Some(pb) = slot.as_ref() {
                     pb.inc(n);
                 }
             }
             // Stream bars count pieces. Bytes are only for the browser's panel.
             Progress::Bytes(_) => {}
+            Progress::Joining => eprintln!("  joining the pieces with ffmpeg"),
             Progress::Status(msg) => match slot.as_ref() {
                 Some(pb) => pb.println(format!("  {msg}")),
                 None => eprintln!("  {msg}"),

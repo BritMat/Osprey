@@ -74,6 +74,7 @@ pub struct SettingsView {
     download_style: DownloadStyle,
     speed_limit_kbps: u32,
     parallel_downloads: u8,
+    remember_downloads: bool,
     sleep_after_minutes: u64,
     /// The two settings below only work on Windows so far.
     engine_settings: bool,
@@ -150,6 +151,7 @@ pub fn view(app: &AppHandle) -> SettingsView {
         download_style: s.download_style,
         speed_limit_kbps: s.speed_limit_kbps,
         parallel_downloads: s.parallel_downloads,
+        remember_downloads: s.remember_downloads,
         sleep_after_minutes: s.sleep_after_minutes,
         engine_settings: cfg!(windows),
         hardware_acceleration: s.hardware_acceleration,
@@ -177,6 +179,7 @@ pub struct Change {
     reduce_effects: Option<bool>,
     downloads_dir: Option<String>,
     parallel_downloads: Option<u8>,
+    remember_downloads: Option<bool>,
     sleep_after_minutes: Option<u64>,
     hardware_acceleration: Option<bool>,
     cache_mb: Option<u32>,
@@ -219,6 +222,10 @@ pub async fn settings_set(app: AppHandle, change: Change) -> Res<SettingsView> {
         if let Some(n) = change.parallel_downloads {
             s.parallel_downloads = n.clamp(1, 10);
             st.downloads.set_parallel(usize::from(s.parallel_downloads));
+        }
+        if let Some(on) = change.remember_downloads {
+            s.remember_downloads = on;
+            st.downloads.set_remember(on);
         }
         if let Some(m) = change.sleep_after_minutes {
             s.sleep_after_minutes = m.min(24 * 60);
@@ -525,6 +532,7 @@ pub async fn settings_import(app: AppHandle, text: String) -> Res<SettingsView> 
         *s = new;
         st.downloads.limit.set(u64::from(s.speed_limit_kbps) * 1024);
         st.downloads.set_parallel(usize::from(s.parallel_downloads));
+        st.downloads.set_remember(s.remember_downloads);
         s.save(&st.home);
     }
     // These two go through the same code as the Network panel, which also

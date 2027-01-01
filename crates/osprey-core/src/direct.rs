@@ -1,7 +1,8 @@
 //! Plain file downloads. When the server supports range requests the file
 //! is split into parts that download in parallel over several connections
-//! (the IDM / 1DM trick). Progress is saved to `<file>.osprey.json` so an
-//! interrupted download picks up where it stopped.
+//! (the IDM / 1DM trick). Progress is saved to `<file>.osprey.json`, with
+//! what the server says about the file, so an interrupted download picks up
+//! where it stopped, and only when it is still the same file.
 
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::client::{ensure_success, Clients};
 use crate::error::{Error, Result};
+use crate::names::Leftover;
 use crate::probe::ProbeInfo;
 use crate::progress::{Progress, ProgressFn, Unit};
 
@@ -60,11 +62,96 @@ impl Part {
     }
 }
 
+/// The notes next to a half file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct State {
+    /// The address the bytes came from, after redirects.
     url: String,
+    /// The address the download was started with. The one above often
+    /// changes from visit to visit, this one does not.
+    #[serde(default)]
+    asked: String,
     size: u64,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    modified: Option<String>,
     parts: Vec<Part>,
+}
+
+/// The path of an address without its query, where links with a time limit
+/// keep their token.
+fn path_of(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
+impl State {
+    fn new(info: &ProbeInfo, size: u64, parts: Vec<Part>) -> Self {
+        Self {
+            url: info.final_url.clone(),
+            asked: info.url.clone(),
+            size,
+            etag: info.etag.clone(),
+            modified: info.modified.clone(),
+            parts,
+        }
+    }
+
+    /// True when the server still has the file these bytes are from, so
+    /// the rest of it can be added to them.
+    fn same_file(&self, info: &ProbeInfo) -> bool {
+        if Some(self.size) != info.size {
+            return false;
+        }
+        let same = |a: &Option<String>, b: &Option<String>| Some(a.as_ref()? == b.as_ref()?);
+        let marks = [
+            same(&self.etag, &info.etag),
+            same(&self.modified, &info.modified),
+        ];
+        // One match is enough: the copies of a file on a big site's servers
+        // can have marks of their own but share the date, or the reverse.
+        let agrees = marks.contains(&Some(true));
+        let told = marks.iter().any(Option::is_some);
+        if self.url == info.final_url {
+            agrees || !told
+        } else {
+            // A fresh link to the same file.
+            agrees && path_of(&self.url) == path_of(&info.final_url)
+        }
+    }
+
+    fn same_download(&self, info: &ProbeInfo) -> bool {
+        self.asked == info.url || self.url == info.final_url || self.same_file(info)
+    }
+}
+
+/// The files an unfinished download of `dest` leaves next to it.
+pub(crate) fn leftovers(dest: &Path) -> Vec<PathBuf> {
+    vec![
+        with_suffix(dest, ".part"),
+        with_suffix(dest, ".osprey.json"),
+    ]
+}
+
+/// Whose half file lies next to `dest`, seen from the download of `info`.
+pub(crate) fn leftover_for(info: &ProbeInfo, dest: &Path) -> Leftover {
+    match read_state(&with_suffix(dest, ".osprey.json")) {
+        Some(s) if s.same_download(info) => Leftover::Ours,
+        Some(_) => Leftover::Another,
+        None => Leftover::None,
+    }
+}
+
+/// The same, seen from a stream, which keeps its pieces in a folder.
+pub(crate) fn leftover_for_stream(dest: &Path) -> Leftover {
+    match read_state(&with_suffix(dest, ".osprey.json")) {
+        Some(_) => Leftover::Another,
+        None => Leftover::None,
+    }
+}
+
+fn read_state(state_path: &Path) -> Option<State> {
+    serde_json::from_slice(&std::fs::read(state_path).ok()?).ok()
 }
 
 const WRITE_BUFFER: usize = 512 * 1024;
@@ -106,29 +193,39 @@ pub async fn download(
     let state_path = with_suffix(dest, ".osprey.json");
     crate::adopt_old_name(&with_suffix(dest, ".bmf.json"), &state_path);
 
-    match (info.accepts_ranges, info.size) {
-        (true, Some(size)) if size >= opts.min_split_size && opts.connections > 1 => {
-            segmented(
-                &clients,
-                &info.final_url,
+    let in_parts = match (info.accepts_ranges, info.size) {
+        (true, Some(size)) => {
+            let clients = &clients;
+            match segmented(
+                clients,
+                info,
                 size,
                 &part_path,
                 &state_path,
                 opts,
-                progress,
+                progress.clone(),
             )
-            .await?
+            .await
+            {
+                // Rare: it did parts when asked first. Whole, then.
+                Err(Error::NoParts) => false,
+                other => {
+                    other?;
+                    true
+                }
+            }
         }
-        _ => {
-            single(
-                clients.first(),
-                info,
-                &part_path,
-                progress,
-                opts.limit.as_deref(),
-            )
-            .await?
-        }
+        _ => false,
+    };
+    if !in_parts {
+        whole(
+            clients.first(),
+            info,
+            &part_path,
+            progress,
+            opts.limit.as_deref(),
+        )
+        .await?;
     }
 
     fs::rename(&part_path, dest).await?;
@@ -136,14 +233,19 @@ pub async fn download(
     Ok(())
 }
 
-async fn load_state(state_path: &Path, part_path: &Path, url: &str, size: u64) -> Option<State> {
+async fn load_state(state_path: &Path, part_path: &Path, info: &ProbeInfo) -> Option<State> {
     let raw = fs::read(state_path).await.ok()?;
-    let state: State = serde_json::from_slice(&raw).ok()?;
+    let mut state: State = serde_json::from_slice(&raw).ok()?;
     let part_ok = fs::metadata(part_path)
         .await
-        .map(|m| m.len() == size)
+        .map(|m| m.len() == state.size)
         .unwrap_or(false);
-    (state.url == url && state.size == size && part_ok).then_some(state)
+    if !(state.same_file(info) && part_ok) {
+        return None;
+    }
+    state.url = info.final_url.clone();
+    state.asked = info.url.clone();
+    Some(state)
 }
 
 async fn save_state(state_path: &Path, state: &State) -> Result<()> {
@@ -168,14 +270,15 @@ impl Drop for TaskGuard {
 
 async fn segmented(
     clients: &Clients,
-    url: &str,
+    info: &ProbeInfo,
     size: u64,
     part_path: &Path,
     state_path: &Path,
     opts: &DirectOptions,
     progress: ProgressFn,
 ) -> Result<()> {
-    let state = match load_state(state_path, part_path, url, size).await {
+    let url = info.final_url.as_str();
+    let state = match load_state(state_path, part_path, info).await {
         Some(s) => {
             progress(Progress::Status("resuming earlier download".into()));
             s
@@ -183,24 +286,32 @@ async fn segmented(
         None => {
             let file = fs::File::create(part_path).await?;
             file.set_len(size).await?;
-            let s = State {
-                url: url.to_string(),
-                size,
-                parts: plan_parts(size, opts.connections),
+            let connections = if size >= opts.min_split_size {
+                opts.connections
+            } else {
+                1
             };
+            let s = State::new(info, size, plan_parts(size, connections));
             save_state(state_path, &s).await?;
             s
         }
     };
 
-    let already: u64 = state.parts.iter().map(|p| p.done.min(p.len())).sum();
     let connections = state.parts.iter().filter(|p| !p.is_complete()).count();
     progress(Progress::Start {
-        label: format!("download ({connections} connections)"),
+        label: match connections {
+            1 => "download (1 connection)".into(),
+            n => format!("download ({n} connections)"),
+        },
         total: Some(size),
         unit: Unit::Bytes,
     });
-    progress(Progress::Advance(already));
+    for p in state.parts.iter().filter(|p| p.done > 0) {
+        progress(Progress::Have {
+            at: p.start,
+            n: p.done.min(p.len()),
+        });
+    }
 
     let state = Arc::new(Mutex::new(state));
 
@@ -313,7 +424,7 @@ async fn fetch_part(
                 }
                 // The server closed early. Treat it like any other failure.
             }
-            Err(e @ Error::Unsupported(_)) => return Err(e),
+            Err(e @ Error::NoParts) => return Err(e),
             Err(e) if attempt >= retries => return Err(e),
             Err(_) => {}
         }
@@ -342,9 +453,7 @@ async fn fetch_range(
             .await?,
     )?;
     if resp.status() != StatusCode::PARTIAL_CONTENT {
-        return Err(Error::Unsupported(
-            "server stopped honouring range requests, try again with --connections 1".into(),
-        ));
+        return Err(Error::NoParts);
     }
 
     let mut file = OpenOptions::new().write(true).open(part_path).await?;
@@ -400,61 +509,56 @@ async fn flush(
     file.flush().await?;
     let n = buf.len() as u64;
     *written += n;
-    state.lock().expect("state lock").parts[idx].done += n;
-    progress(Progress::Advance(n));
+    let at = {
+        let part = &mut state.lock().expect("state lock").parts[idx];
+        let at = part.start + part.done;
+        part.done += n;
+        at
+    };
+    progress(Progress::Advance { at, n });
     buf.clear();
     Ok(())
 }
 
-async fn single(
+/// The whole file over one connection, for a server that does not send
+/// parts or does not say how big the file is. There is no way to ask such a
+/// server for the rest of a file, so this always starts at the beginning.
+async fn whole(
     client: &reqwest::Client,
     info: &ProbeInfo,
     part_path: &Path,
     progress: ProgressFn,
     limit: Option<&crate::limit::SpeedLimit>,
 ) -> Result<()> {
-    let mut start = if info.accepts_ranges {
-        fs::metadata(part_path).await.map(|m| m.len()).unwrap_or(0)
-    } else {
-        0
-    };
-    if info.size.is_some_and(|s| start >= s) {
-        start = 0;
-    }
-
-    let mut req = client.get(&info.final_url);
-    if start > 0 {
-        req = req.header(RANGE, format!("bytes={start}-"));
-    }
-    let resp = ensure_success(req.send().await?)?;
-    if start > 0 && resp.status() != StatusCode::PARTIAL_CONTENT {
-        start = 0;
-    }
-
-    let mut file = if start > 0 {
-        progress(Progress::Status("resuming earlier download".into()));
-        OpenOptions::new().append(true).open(part_path).await?
-    } else {
-        fs::File::create(part_path).await?
-    };
-
+    let resp = ensure_success(client.get(&info.final_url).send().await?)?;
+    let mut file = fs::File::create(part_path).await?;
     progress(Progress::Start {
         label: "download".into(),
         total: info.size,
         unit: Unit::Bytes,
     });
-    progress(Progress::Advance(start));
 
+    let mut at = 0;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         file.write_all(&chunk).await?;
-        progress(Progress::Advance(chunk.len() as u64));
+        let n = chunk.len() as u64;
+        progress(Progress::Advance { at, n });
+        at += n;
         if let Some(l) = limit {
-            l.take(chunk.len() as u64).await;
+            l.take(n).await;
         }
     }
     file.flush().await?;
+    if info.size.is_some_and(|size| at < size) {
+        // Closed early without an error. Half a file must not pass as whole.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "the connection closed before the whole file arrived",
+        )
+        .into());
+    }
     progress(Progress::Finish);
     Ok(())
 }
@@ -462,6 +566,93 @@ async fn single(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn info(url: &str, size: u64, etag: Option<&str>, modified: Option<&str>) -> ProbeInfo {
+        ProbeInfo {
+            url: url.into(),
+            final_url: url.into(),
+            kind: crate::MediaKind::Direct,
+            size: Some(size),
+            accepts_ranges: true,
+            content_type: None,
+            filename: None,
+            etag: etag.map(str::to_string),
+            modified: modified.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn bytes_are_only_added_to_the_same_file() {
+        let url = "https://cdn.test/v/clip.mp4?token=1";
+        let fresh = "https://cdn.test/v/clip.mp4?token=2";
+        let other = "https://cdn.test/w/clip.mp4?token=1";
+        let old = State::new(&info(url, 9, Some("\"a\""), Some("Mon")), 9, vec![]);
+        let plain = State::new(&info(url, 9, None, None), 9, vec![]);
+        for (state, now, same, why) in [
+            (
+                &old,
+                info(url, 9, Some("\"a\""), Some("Mon")),
+                true,
+                "nothing changed",
+            ),
+            (
+                &old,
+                info(url, 8, Some("\"a\""), Some("Mon")),
+                false,
+                "another size",
+            ),
+            (
+                &old,
+                info(url, 9, Some("\"b\""), Some("Tue")),
+                false,
+                "a new version",
+            ),
+            (
+                &old,
+                info(url, 9, Some("\"b\""), Some("Mon")),
+                true,
+                "another copy of it",
+            ),
+            (
+                &old,
+                info(url, 9, None, None),
+                true,
+                "the server says less now",
+            ),
+            (
+                &old,
+                info(fresh, 9, Some("\"a\""), None),
+                true,
+                "a fresh link",
+            ),
+            (
+                &old,
+                info(fresh, 9, None, None),
+                false,
+                "a fresh link, nothing to go by",
+            ),
+            (
+                &old,
+                info(other, 9, Some("\"a\""), Some("Mon")),
+                false,
+                "another file",
+            ),
+            (
+                &plain,
+                info(url, 9, None, None),
+                true,
+                "only the address to go by",
+            ),
+            (
+                &plain,
+                info(fresh, 9, Some("\"a\""), None),
+                false,
+                "a guess is not enough",
+            ),
+        ] {
+            assert_eq!(state.same_file(&now), same, "{why}");
+        }
+    }
 
     #[test]
     fn parts_cover_the_whole_file_without_overlap() {

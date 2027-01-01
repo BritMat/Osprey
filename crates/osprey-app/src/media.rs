@@ -26,7 +26,7 @@ use osprey_core::ytdlp::{self, Extracted, Outcome};
 use osprey_core::{tools, Privacy, RequestOptions, Route, SeparateAudio};
 
 use crate::capture::{self, Judged, Seen};
-use crate::downloads::{self, BrowserIdentity, DownloadRequest};
+use crate::player::{self, BrowserIdentity, DownloadRequest};
 use crate::probe;
 use crate::settings::ToolsChoice;
 use crate::{emit_tabs, emit_ui, id_of, label_of, AppState};
@@ -296,6 +296,19 @@ impl MediaState {
 
     pub fn clear_tab(&self, id: u32) {
         self.tabs.lock().expect("media").remove(&id);
+    }
+
+    /// Starts a new list for a new page. A video opened by its own address
+    /// is answered before the page counts as loaded, so that one stays.
+    pub fn new_page(&self, id: u32, page: &str) {
+        let mut tabs = self.tabs.lock().expect("media");
+        let Some(old) = tabs.remove(&id) else { return };
+        if let Some(own) = old.items.into_iter().find(|m| m.url == page) {
+            let tab = tabs.entry(id).or_default();
+            tab.seen.insert(own.url.clone());
+            tab.checks = 1;
+            tab.items.push(own);
+        }
     }
 
     /// Ready and blocked items, without stream variants already listed as
@@ -946,8 +959,8 @@ fn spawn_check(app: AppHandle, tab: u32, url: String, page: String, sent: Vec<(S
             track: None,
             ext: None,
         };
-        let cookies = downloads::cookies_for(&app, &req).await;
-        let opts = downloads::player_request(&req, &cookies, st.gateway.proxy_url());
+        let cookies = player::cookies_for(&app, &req).await;
+        let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
         let verdict = match osprey_core::build_client(&opts) {
             Ok(client) => {
                 match tokio::time::timeout(CHECK_TIMEOUT, inspect::inspect(&client, &url)).await {
@@ -1269,6 +1282,27 @@ mod tests {
         assert_eq!(hls.target(Some("x")).unwrap().track, None);
         assert_eq!(sound_ext(None, Some("opus")), "webm");
         assert_eq!(sound_ext(Some("ogg"), None), "mka");
+    }
+
+    #[test]
+    fn a_new_page_starts_an_empty_list() {
+        let media = MediaState::new();
+        let fill = || {
+            let mut tabs = media.tabs.lock().unwrap();
+            let tab = tabs.entry(1).or_default();
+            for url in ["https://cdn.test/a.mp4", "https://cdn.test/b.mp4"] {
+                tab.seen.insert(url.into());
+                tab.items.push(engine_item_checked(url, MediaKind::Direct));
+            }
+        };
+        fill();
+        media.new_page(1, "https://site.test/other");
+        assert!(media.visible(1).is_empty());
+        // The page is one of the videos itself, answered before it loaded.
+        fill();
+        media.new_page(1, "https://cdn.test/b.mp4");
+        let left: Vec<String> = media.visible(1).into_iter().map(|m| m.url).collect();
+        assert_eq!(left, ["https://cdn.test/b.mp4"]);
     }
 
     /// An item the server check has looked at, with no qualities.

@@ -17,7 +17,6 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
-anyhow.workspace = true
 reqwest.workspace = true
 futures.workspace = true
 tauri = { version = "2.12.5", features = ["unstable", "webview-data-url"] }

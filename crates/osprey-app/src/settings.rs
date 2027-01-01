@@ -146,6 +146,8 @@ pub struct AppSettings {
     pub reduce_effects: bool,
     /// Downloads that run at the same time.
     pub parallel_downloads: u8,
+    /// Keep the download list for next time. Never what private tabs save.
+    pub remember_downloads: bool,
     /// Hardware acceleration in tabs. Only Windows uses it so far, and it
     /// takes effect at the next start.
     pub hardware_acceleration: bool,
@@ -183,6 +185,7 @@ impl Default for AppSettings {
             theme: "sea".into(),
             reduce_effects: false,
             parallel_downloads: 3,
+            remember_downloads: true,
             hardware_acceleration: true,
             cache_mb: 0,
             lists_off: Vec::new(),

@@ -5,36 +5,69 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>New tab</title>
 <style>
-  :root { color-scheme: dark; --bg: #060b18; --text: #eaf2ff; --muted: #93a4c4; --faint: #5d6e90; --field: rgba(0,0,0,.35); --accent: #22e3c4; }
-  html, body { margin: 0; height: 100%; color: var(--text); font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", -apple-system, "Cantarell", "Ubuntu", sans-serif;
-    background: radial-gradient(900px 500px at 15% -10%, rgba(74,168,255,.16), transparent 60%), radial-gradient(700px 500px at 110% 110%, rgba(34,227,196,.12), transparent 60%), var(--bg); }
-  main { min-height: 100%; display: grid; place-content: center; gap: 26px; padding: 24px; box-sizing: border-box; }
-  h1 { margin: 0; display: flex; align-items: center; gap: 18px; font: 700 clamp(40px, 7vw, 72px)/1 "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif; letter-spacing: -.03em; }
-  h1 span { color: var(--accent); }
-  body.private { --accent: #a78bfa; }
-  .mark { width: clamp(52px, 8vw, 84px); height: auto; border-radius: 22%; box-shadow: 0 10px 30px -8px rgba(0,0,0,.6); flex: none; }
-  form { display: flex; width: min(620px, 86vw); }
-  input { flex: 1; height: 52px; padding: 0 22px; border-radius: 26px; border: 0; background: var(--field); color: var(--text); font: inherit; font-size: 16px; outline: 0;
-    box-shadow: inset 0 1px 3px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.06); }
-  input:focus { box-shadow: inset 0 1px 3px rgba(0,0,0,.6), 0 0 0 2px var(--accent); }
-  .note { color: var(--muted); max-width: 620px; font-size: 13.5px; margin: 0; }
-  .note b { color: var(--accent); font-weight: 600; }
-  .keys { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--faint); font-size: 12.5px; }
-  kbd { font: 600 11px/1 "Cascadia Mono", Consolas, monospace; border: 1px solid rgba(255,255,255,.16); border-bottom-width: 2px; border-radius: 5px; padding: 3px 6px; color: var(--muted); }
+  /* An evening sea, drawn once: only the cursor in the search box moves.
+     Nothing here is position: fixed, since WebKit repaints twice as much
+     for each blink then. The private page is made from this same file (see
+     private_new_tab_url in main.rs). It travels inside an address, where a
+     hash sign would cut it short, so there is none in here: colours are
+     written as rgb(), and the scene uses no gradients that go by a name. */
+  :root { color-scheme: dark;
+    --text: rgb(234,242,255); --muted: rgb(176,192,220); --accent: rgb(34,227,196); --field: rgba(4,9,20,.62);
+    --sky: rgb(6,11,24), rgb(11,23,48) 34%, rgb(28,56,92) 54%, rgb(92,104,122) 63%, rgb(214,158,104) 68%;
+    --sun: 255,196,128; --sea: rgb(58,78,104), rgb(20,40,70) 12%, rgb(7,14,30) 62%, rgb(5,9,20);
+    --far: rgb(42,62,94); --mid: rgb(22,38,66); --near: rgb(8,15,32); }
+  [data-theme="ember"] { --accent: rgb(255,181,71); --sky: rgb(18,8,20), rgb(44,18,36) 34%, rgb(104,40,54) 54%, rgb(186,84,66) 63%, rgb(255,168,92) 68%; --sun: 255,190,110; --sea: rgb(122,58,60), rgb(58,24,42) 12%, rgb(20,9,22) 62%, rgb(12,6,16); --far: rgb(92,42,58); --mid: rgb(48,20,38); --near: rgb(18,8,20); }
+  [data-theme="aurora"] { --accent: rgb(124,242,154); --sky: rgb(5,10,22), rgb(12,26,48) 30%, rgb(24,72,84) 50%, rgb(66,128,116) 62%, rgb(150,190,150) 68%; --sun: 190,240,190; --sea: rgb(44,92,92), rgb(16,44,60) 12%, rgb(7,16,30) 62%, rgb(5,10,20); --far: rgb(28,66,80); --mid: rgb(16,38,58); --near: rgb(6,15,28); }
+  [data-theme="slate"] { --accent: rgb(159,180,216); --sky: rgb(12,13,16), rgb(23,25,31) 34%, rgb(48,53,64) 54%, rgb(92,98,110) 63%, rgb(168,170,176) 68%; --sun: 226,228,232; --sea: rgb(70,75,86), rgb(34,37,45) 12%, rgb(15,16,20) 62%, rgb(11,12,15); --far: rgb(52,57,68); --mid: rgb(33,36,44); --near: rgb(15,16,20); }
+  [data-theme="private"] { --accent: rgb(178,154,252); --sky: rgb(9,7,19), rgb(20,15,42) 34%, rgb(42,34,80) 54%, rgb(74,66,116) 63%, rgb(132,120,168) 68%; --sun: 214,206,246; --sea: rgb(58,50,96), rgb(28,22,56) 12%, rgb(12,9,26) 62%, rgb(9,7,19); --far: rgb(48,40,86); --mid: rgb(28,22,56); --near: rgb(11,8,24); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: rgb(6,11,24); color: var(--text); font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", -apple-system, "Cantarell", "Ubuntu", sans-serif; }
+  body { position: relative; }
+  /* The horizon sits at 68% of the scene in both the backgrounds and the drawing. */
+  .scene { position: absolute; bottom: -1px; left: 50%; width: max(100vw, 177.8vh); aspect-ratio: 16 / 9; transform: translateX(-50%);
+    background: radial-gradient(30% 52% at 35% 100%, rgba(var(--sun),.62), rgba(var(--sun),.2) 38%, rgba(var(--sun),0)) no-repeat 0 0 / 100% 68%, linear-gradient(var(--sea)) no-repeat 0 100% / 100% 32%, linear-gradient(var(--sky)) no-repeat 0 0 / 100% 100%; }
+  .scene svg { display: block; width: 100%; height: 100%; }
+  main { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; padding: 15vh 24px 0; box-sizing: border-box; }
+  h1 { margin: 0 0 24px; display: flex; align-items: center; gap: 14px; font: 650 34px/1 "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif; letter-spacing: -.02em; }
+  .mark { width: 42px; height: 42px; border-radius: 11px; box-shadow: 0 8px 20px -8px rgba(0,0,0,.7); }
+  form { width: min(620px, 88vw); }
+  input { display: block; box-sizing: border-box; width: 100%; height: 54px; padding: 0 24px; border-radius: 27px; border: 0; outline: 0; background: var(--field); color: var(--text); caret-color: var(--accent); font: inherit; font-size: 16px;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.13), 0 18px 40px -20px rgba(0,0,0,.8); }
+  input::placeholder { color: var(--muted); opacity: 1; }
+  input:focus { box-shadow: inset 0 0 0 2px var(--accent), 0 18px 40px -20px rgba(0,0,0,.8); }
+  .note { max-width: 56ch; margin: 18px 0 0; text-align: center; color: var(--muted); font-size: 14px; }
+  .note b { color: var(--text); font-weight: 600; }
+  .keys { position: absolute; bottom: 22px; left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 26px; color: var(--muted); font-size: 13px; }
+  kbd { font: 600 12px/1 "Segoe UI", system-ui, sans-serif; color: var(--text); margin-right: 6px; }
+  /* A short page, as with the quick bar open: the horizon comes up, so the
+     words stay above it, and the name and the bird make room. */
+  @media (max-height: 560px), (min-aspect-ratio: 14/5) { main { padding-top: 6vh; } h1, .scene path:last-child { display: none; } .note { margin-top: 12px; } }
+  .if-private { display: none; }
+  [data-theme="private"] .if-private { display: block; }
+  [data-theme="private"] .if-normal { display: none; }
 </style>
 </head>
 <body>
+<div class="scene" aria-hidden="true"><svg viewBox="0 0 1600 900">
+  <path fill="rgb(var(--sun))" fill-opacity=".92" d="M530 612a30 30 0 0 1 60 0z"/>
+  <path fill="var(--far)" d="M0 613L0 562.8L12 559.3L25 557.1L38 554.2L50 551.8L62 550.4L75 548.9L88 545.7L100 541.9L112 538.2L125 535.4L138 534.8L150 534.8L162 535.4L175 535.5L188 538.8L200 543.1L212 546.4L225 548.7L238 552.2L250 555.5L262 558.3L275 561.1L288 564.7L300 566.3L312 567.8L325 567.8L338 566.6L350 564.5L362 564.9L375 564.3L388 561.9L400 559.7L412 560.9L425 563.5L438 566.2L450 568.9L462 572.9L475 576.1L488 580.4L500 584.8L512 587.6L525 590.1L538 593.3L550 596.2L562 598.7L575 600.7L588 602.4L600 604.0L612 605.8L625 607.1L638 608.1L650 608.8L662 609.3L675 609.6L688 609.8L700 609.9L712 609.9L725 609.9L738 609.7L750 609.6L762 609.2L775 608.8L788 608.5L800 608.0L812 607.3L825 606.6L838 605.9L850 605.2L862 604.4L875 603.6L888 602.7L900 601.6L912 600.6L925 599.2L938 598.1L950 596.4L962 595.1L975 593.4L988 591.7L1000 589.6L1012 587.6L1025 585.7L1038 582.7L1050 581.0L1062 579.8L1075 578.6L1088 577.4L1100 575.6L1112 571.4L1125 567.2L1138 563.4L1150 559.3L1162 553.3L1175 549.2L1188 543.2L1200 539.1L1212 537.0L1225 533.5L1238 528.9L1250 526.2L1262 522.8L1275 521.2L1288 518.4L1300 515.4L1312 515.7L1325 514.7L1338 517.1L1350 521.3L1362 519.5L1375 517.6L1388 516.6L1400 517.6L1412 520.5L1425 523.1L1438 525.5L1450 526.4L1462 528.6L1475 530.7L1488 531.7L1500 530.1L1512 531.0L1525 532.6L1538 529.7L1550 527.0L1562 524.2L1575 522.0L1588 523.0L1600 528.0V613z"/>
+  <path fill="var(--mid)" d="M0 613L0 510.7L12 511.2L25 511.6L38 513.9L50 516.7L62 518.8L75 521.7L88 525.5L100 527.8L112 530.3L125 530.1L138 531.2L150 531.9L162 531.5L175 528.3L188 526.4L200 526.4L212 528.0L225 535.7L238 544.3L250 552.9L262 563.7L275 573.7L288 582.0L300 589.1L312 595.3L325 600.5L338 604.3L350 607.0L362 608.6L375 609.6L388 610.4L400 613zM1138 613L1150 610.7L1162 610.2L1175 609.6L1188 608.7L1200 607.6L1212 606.5L1225 605.1L1238 602.9L1250 600.2L1262 597.3L1275 594.5L1288 590.5L1300 586.3L1312 582.8L1325 579.9L1338 577.7L1350 574.6L1362 570.7L1375 565.9L1388 562.7L1400 556.8L1412 550.0L1425 541.7L1438 529.0L1450 515.0L1462 502.6L1475 491.5L1488 482.0L1500 474.0L1512 468.6L1525 456.5L1538 448.0L1550 441.9L1562 435.9L1575 431.0L1588 429.6L1600 425.1V613z"/>
+  <path fill="none" stroke="rgb(0,0,0)" stroke-opacity=".16" stroke-width="1.6" stroke-linecap="round" d="M1087 631h41M30 631h42M620 626h76M1313 638h88M42 641h71M764 641h33M1157 653h46M1250 648h99M196 653h78M698 666h69M1560 663h133M1154 663h91M616 676h74M1581 681h85M774 677h117M399 695h53M546 695h160M1096 695h147M550 712h158M751 713h86M435 714h148M908 728h154M364 732h137M1298 731h124M524 753h194M1317 751h184M1385 753h202M1528 776h247M224 777h160M737 777h239M1155 799h216M908 802h229M979 803h152M1139 827h217M678 831h106M1082 831h120M728 860h87M170 861h90M269 859h122M577 898h213M342 899h247M619 896h84"/>
+  <path fill="none" stroke="rgb(var(--sun))" stroke-opacity=".42" stroke-width="2" stroke-linecap="round" d="M552 618h13M525 622h18M556 625h16M552 629h12M526 633h21M523 637h8M553 642h15M579 647h17M560 652h7M567 657h26M573 663h24M597 668h11M550 675h23M546 681h31M573 688h15"/>
+  <path fill="none" stroke="rgb(var(--sun))" stroke-opacity=".24" stroke-width="2.4" stroke-linecap="round" d="M642 695h35M597 703h19M532 710h32M612 719h18M512 728h46M523 737h46M596 746h20M590 746h19M559 757h39M532 757h14M500 767h28M486 767h50M548 779h37M689 779h48"/>
+  <path fill="var(--near)" d="M0 622L0 561.5L12 567.1L25 570.0L38 576.8L50 582.0L62 588.1L75 595.3L88 600.3L100 604.8L112 608.0L125 610.8L138 613.3L150 615.4L162 617.1L175 618.5L188 619.6L200 620.3L212 622zM1425 622L1438 620.5L1450 619.8L1462 618.7L1475 617.2L1488 615.0L1500 612.0L1512 608.5L1525 603.7L1538 597.0L1550 588.6L1562 577.8L1575 565.4L1588 549.3L1600 533.7V622z"/>
+  <path fill="var(--near)" transform="translate(790 316) scale(.34) rotate(-7 1130 250)" d="M1120 246C1108 240 1096 226 1080 214C1070 206 1060 204 1050 208C1026 214 1000 232 976 256C990 250 1000 248 1008 248C1000 253 994 258 990 264C1004 256 1016 252 1026 252C1040 244 1054 238 1066 240C1082 246 1098 256 1112 260C1116 266 1122 270 1128 278L1122 292L1140 288L1156 290L1146 276C1150 268 1152 262 1154 256C1170 250 1186 238 1200 230C1214 226 1228 230 1244 236C1254 234 1266 236 1280 242C1274 236 1268 232 1260 228C1268 226 1280 228 1292 232C1268 210 1240 198 1214 198C1202 198 1192 206 1182 216C1168 230 1156 240 1146 244C1142 236 1134 230 1126 232C1120 234 1118 240 1120 246z"/>
+</svg></div>
 <main>
-  <h1><svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="230" fill="#0b1730"/><path fill="#9af5e6" d="M512 600C420 520 300 410 132 262c64-4 126 8 186 34-34-38-54-74-64-110 122 76 216 180 258 284zM512 600c92-80 212-190 380-338-64-4-126 8-186 34 34-38 54-74 64-110-122 76-216 180-258 284z"/><path fill="#eafffb" d="M512 250c88 130 98 290 48 410-12 30-30 46-48 52-18-6-36-22-48-52-50-120-40-280 48-410z"/><path fill="#ffb547" d="M476 676c22-8 50-8 72 0-8 40-20 76-36 114-16-38-28-74-36-114z"/><path d="M300 880h424" stroke="#22e3c4" stroke-width="46" stroke-linecap="round"/></svg><span>BM</span>&nbsp;Osprey</h1>
-  <form id="search"><input id="q" autofocus placeholder="Search with DuckDuckGo or type an address" spellcheck="false" autocomplete="off"></form>
-  <p class="note" id="note">Play a video on any page, then open the Media panel to save it. Downloads use the same network route as your tabs.</p>
-  <div class="keys">
-    <span><kbd>Ctrl</kbd> <kbd>T</kbd> new tab</span>
-    <span><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>N</kbd> private tab</span>
-    <span><kbd>Ctrl</kbd> <kbd>L</kbd> address bar</span>
-    <span><kbd>Ctrl</kbd> <kbd>W</kbd> close tab</span>
-  </div>
+  <h1><svg class="mark" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="230" fill="rgb(11,23,48)"/><path fill="rgb(154,245,230)" d="M512 600C420 520 300 410 132 262c64-4 126 8 186 34-34-38-54-74-64-110 122 76 216 180 258 284zM512 600c92-80 212-190 380-338-64-4-126 8-186 34 34-38 54-74 64-110-122 76-216 180-258 284z"/><path fill="rgb(234,255,251)" d="M512 250c88 130 98 290 48 410-12 30-30 46-48 52-18-6-36-22-48-52-50-120-40-280 48-410z"/><path fill="rgb(255,181,71)" d="M476 676c22-8 50-8 72 0-8 40-20 76-36 114-16-38-28-74-36-114z"/><path d="M300 880h424" stroke="rgb(34,227,196)" stroke-width="46" stroke-linecap="round"/></svg>BM Osprey</h1>
+  <!-- Works as a plain form too. The private page has no script, so there
+       it is one, for the engine chosen in Settings. -->
+  <form id="search" action="https://duckduckgo.com/" method="get">
+    <input id="q" name="q" autofocus placeholder="Search with DuckDuckGo" aria-label="Search" spellcheck="false" autocomplete="off">
+  </form>
+  <p class="note if-normal">Play a video on any page, then open <b>Media</b> to save it.</p>
+  <p class="note if-private"><b>Private tab.</b> Cookies, history and site data are gone when you close it. Files you save stay on your computer.</p>
 </main>
+<footer class="keys"><span><kbd>Ctrl+K</kbd>Find anything</span><span><kbd>Ctrl+T</kbd>New tab</span><span><kbd>Ctrl+Shift+N</kbd>Private tab</span><span><kbd>Ctrl+J</kbd>Downloads</span></footer>
 <script src="newtab.js"></script>
 </body>
 </html>

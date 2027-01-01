@@ -55,13 +55,18 @@
     ],
   };
 
-  const job = (id, name, state, done, total, extra = {}) => ({ id, name, url: 'https://cdn.example/' + id, kind: 'Hls', private: false, state, done, total, unit: 'bytes', bytes: done, speed: 0, eta: null, note: null, path: 'C:\\Users\\you\\Downloads\\BM Osprey\\' + name, error: null, retries: 0, ...extra });
+  // Maps like the app sends them: one digit per cell, several parts at once.
+  const partsMap = (parts, p) => Array.from({ length: 96 }, (_, i) => { const at = (i % (96 / parts)) / (96 / parts); return at + parts / 96 <= p ? '9' : at <= p ? '4' : '0'; }).join('');
+  const busyOf = (map) => [...map].flatMap((c, i) => (c === '4' ? [i] : []));
+  const job = (id, name, state, done, total, extra = {}) => ({ id, name, url: 'https://cdn.example/' + id, site: 'animekhor.one', kind: 'Hls', private: false, state, done, total, unit: 'bytes', bytes: done, size: state === 'done' ? total : null, speed: 0, eta: null, note: null, path: state === 'done' ? 'C:\\Users\\you\\Downloads\\BM Osprey\\' + name : null, error: null, retries: 0, added: now - 3600 + id * 60, finished: state === 'done' ? now - 600 : null, map: '', busy: [], from_before: false, ...extra });
+  const MB = 1048576;
   const downloads = [
-    job(1, 'Raised by Demons E17 720p.mp4', 'done', 231 * 1048576, 231 * 1048576),
-    job(2, 'Against the Gods S2 E31 480p.mp4', 'failed', 40 * 1048576, 120 * 1048576, { error: 'The server refused the request (403).' }),
-    job(3, 'Jade Dynasty S4 E9 1080p.mp4', 'paused', 310 * 1048576, 701 * 1048576),
-    job(4, 'Big Brother EP166 1080p.mp4', 'running', 120 * 1048576, 692 * 1048576, { speed: 4.8 * 1048576, eta: 120 }),
+    job(1, 'Raised by Demons E17 720p.mp4', 'done', 231 * MB, 231 * MB, { site: '', url: '' }),
+    job(2, 'Against the Gods S2 E31 480p.mp4', 'failed', 40 * MB, 120 * MB, { error: 'The server refused the link (403). It may have run out. Open the page and pick the video again.', map: partsMap(4, 0.33) }),
+    job(3, 'Jade Dynasty S4 E9 1080p.mp4', 'paused', 310 * MB, 701 * MB, { map: partsMap(4, 0.44), from_before: true }),
+    job(4, 'Big Brother EP166 1080p.mp4', 'running', 120 * MB, 692 * MB, { speed: 4.8 * MB, eta: 120, map: partsMap(8, 0.17), busy: busyOf(partsMap(8, 0.17)) }),
     job(5, 'Perfect World E201 720p.mp4', 'queued', 0, null),
+    job(6, 'Ocean waves at night.m4a', 'done', 34 * MB, 34 * MB, { kind: 'Direct', site: '', url: '' }),
   ];
 
   const net = {
@@ -78,7 +83,7 @@
     ],
   };
   const settings = {
-    version: '0.2.0', downloads_dir: 'C:\\Users\\you\\Downloads\\BM Osprey', parallel_downloads: 3, sleep_after_minutes: 20,
+    version: '0.2.0', downloads_dir: 'C:\\Users\\you\\Downloads\\BM Osprey', parallel_downloads: 3, remember_downloads: true, sleep_after_minutes: 20,
     engine_settings: true, hardware_acceleration: true, cache_mb: 250, cache_used: 84 * 1048576, restart_needed: false, block_ads: true,
     lists: [{ id: 'easylist', name: 'EasyList', have: true, saved: now - 86400, on: true }, { id: 'easyprivacy', name: 'EasyPrivacy', have: true, saved: now - 86400, on: true }, { id: 'ubo', name: 'uBlock filters', have: false, saved: null, on: false }],
     custom_rules: '! My rules\n||ads.example^', theme: 'sea', reduce_effects: false,
@@ -103,7 +108,7 @@
     for (const id of handlers[event] || []) callbacks[id]({ event, payload: JSON.parse(JSON.stringify(payload)) });
   };
   const tabsView = () => ({ tabs, active: 1 });
-  let nextJob = 6;
+  let nextJob = 7;
 
   function handle(cmd, a) {
     switch (cmd) {
@@ -150,6 +155,16 @@
       }
       case 'download_pause': { const d = downloads.find((x) => x.id === a.id); if (d) d.state = 'paused'; emit('downloads', downloads); return null; }
       case 'download_resume': { const d = downloads.find((x) => x.id === a.id); if (d) { d.state = 'running'; d.error = null; } emit('downloads', downloads); return null; }
+      case 'download_remove': { const i = downloads.findIndex((x) => x.id === a.id); if (i >= 0) downloads.splice(i, 1); emit('downloads', downloads); return null; }
+      case 'download_all': {
+        for (const d of downloads) {
+          if (a.action === 'pause' && ['running', 'queued'].includes(d.state)) d.state = 'paused';
+          if (a.action === 'resume' && ['paused', 'failed'].includes(d.state)) { d.state = 'queued'; d.error = null; d.from_before = false; }
+        }
+        if (a.action === 'clear') downloads.splice(0, downloads.length, ...downloads.filter((d) => !['done', 'cancelled'].includes(d.state)));
+        emit('downloads', downloads);
+        return null;
+      }
       case 'download_cancel': { const d = downloads.find((x) => x.id === a.id); if (d) d.state = 'cancelled'; emit('downloads', downloads); return null; }
       case 'settings_set': Object.assign(settings, a.change); return settings;
       case 'plugin:window|is_maximized': return false;
@@ -177,8 +192,10 @@
         d.bytes = d.done;
         d.speed = (4.4 + Math.random() * 0.8) * 1048576;
         d.eta = Math.round((d.total - d.done) / d.speed);
+        d.map = partsMap(8, d.done / d.total);
+        d.busy = busyOf(d.map);
       }
-      emit('downloads', downloads);
+      emit('download-numbers', downloads.filter((d) => d.state === 'running').map(({ id, done, total, bytes, speed, eta, map, busy }) => ({ id, done, total, bytes, speed, eta, map, busy })));
     }, 500);
   };
 
