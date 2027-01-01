@@ -418,3 +418,7 @@ the human step on link shorteners.
   interface checks.
 - **v0.3** DASH: all three layouts, previews with sound, yt-dlp DASH
   formats, and a refusal of streams with a DRM part.
+- **v0.4** The privacy list, measurements, what fits from Ladybird, and the
+  first part of v0.5: downloads that survive a restart and never mix, a
+  downloads page, the quick bar and the new tab page. The open items under
+  v0.4 above need real sites or a Windows PC and are still to do.

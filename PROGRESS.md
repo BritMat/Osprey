@@ -1,6 +1,17 @@
 # Progress
 
-Last updated: 30 Dec 2026, by Claude in a cloud session (no Windows build).
+Last updated: 1 Jan 2027, by Claude in a cloud session (no Windows build).
+
+## Release 0.4.0 (1 Jan 2027)
+
+Bristo asked to push the release. It holds PR #3 (roadmap), #4 (solid
+ground) and #5 (the rebuild), merged into `main` in that order with merge
+commits. Then the tag `v0.4.0` on `main` starts `release.yml`, which builds
+for four systems and takes the text from `CHANGELOG.md`. If the tag or the
+release is missing on GitHub, that is the step where it stopped.
+
+Not tried before the release: this version by hand on Windows or macOS,
+and the page test on real sites.
 
 ## Rebuild, branch `v0.4-rebuild` (from 30 Dec 2026)
 
@@ -86,9 +97,9 @@ Done:
 Not tried: anything on Windows or macOS (CI compiles and tests both), a
 real site, DASH over a restart in the app (only in tests), a screen reader.
 
-Next: Bristo looks at it on Windows from a fresh clone, then PR #3, #4 and
-this one get merged in that order. After that ROADMAP v0.5: parts that
-split again, and connections as a number.
+Next: Bristo tries 0.4.0 on Windows, with a download from one of his usual
+sites that is closed halfway and resumed. After that ROADMAP v0.5: parts
+that split again, and connections as a number.
 
 ## v0.4 Solid ground, branch `v0.4-solid` (from 7 Dec 2026)
 

@@ -1,6 +1,9 @@
 # Changes
 
-## Unreleased
+## v0.4.0
+
+Downloads that survive a restart, a page to manage them, and a calmer
+interface.
 
 ### Downloads you can trust, and a new interface
 
@@ -56,6 +59,15 @@
 - Every web address on the command line opens in its own tab.
 - For developers: `scripts/measure.py` and `docs/performance.md`, and
   `dev page "URL" 30 0` also previews and saves the stream it finds.
+
+### What was tried
+
+The real app was used on Linux, in a virtual screen and with local test
+files. A file and an encrypted stream were both cut off in the middle,
+carried on after a restart, and came out the same as the original. The
+Windows and macOS versions are built and pass the same automatic tests,
+but nobody has used this version by hand there yet. It has not been tried
+on real video sites or with a screen reader.
 
 ## v0.3.0
 

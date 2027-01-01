@@ -228,8 +228,8 @@ done except previewing a download that is still running. Item 7 has its
 groups, but Images and Subtitles stay empty because nothing collects them
 yet. Items 8, 9, 10 and the rest of 4 and 7 are in ROADMAP.md, v0.7. From
 v0.4 on, ROADMAP.md sets the order: v0.4 prove and measure, v0.5 downloads
-like 1DM+ (the part about never losing a download is mostly done, on
-branch `v0.4-rebuild`), v0.6 private by default, v0.7 grabber like 1DM+, v0.8 light and
+like 1DM+ (the part about never losing a download is mostly done, in
+0.4.0), v0.6 private by default, v0.7 grabber like 1DM+, v0.8 light and
 fast, v0.9 browser comforts, v1.0 ready for everyone.
 
 Out of scope: anything that removes DRM (Widevine and similar).
