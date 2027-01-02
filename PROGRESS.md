@@ -9,7 +9,9 @@ look for bugs and improvements, and do what is needed. The branch starts
 from `main` at `e172e64`, where 0.4.0 is merged but not released yet, so all
 of this can still go into 0.4.0.
 
-Done, each with a test that failed first unless it says otherwise:
+Done. The cookie, wrong bytes, stuck connection and pause faults were shown
+with a test that failed before the fix. The rest got a test together with
+the fix, or was seen in the real app, unless it says otherwise:
 
 - Cookies and logins went to every server a playlist names. This is in the
   published 0.2.0 and 0.3.0 (`docs/security.md`).
