@@ -304,9 +304,8 @@ pub async fn filters_rules_set(app: AppHandle, text: String) -> Res<SettingsView
     }
     let dir = filter::filters_dir(&app.state::<AppState>().home);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{USER_RULES_FILE}.tmp"));
-    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join(USER_RULES_FILE)).map_err(|e| e.to_string())?;
+    osprey_core::disk::write_whole(&dir.join(USER_RULES_FILE), text.as_bytes())
+        .map_err(|e| e.to_string())?;
     reload_filters(&app).await;
     Ok(view(&app))
 }
@@ -529,14 +528,21 @@ pub async fn settings_import(app: AppHandle, text: String) -> Res<SettingsView> 
     let ads = new.block_ads;
     {
         let mut s = st.settings.lock().expect("settings");
-        *s = new;
+        if s.gpc != new.gpc {
+            st.scripts.changed();
+        }
+        // The route and ad blocking stay as they are until the two calls
+        // below, which also tell the gateway and the open tabs.
+        *s = AppSettings {
+            net: s.net.clone(),
+            block_ads: s.block_ads,
+            ..new
+        };
         st.downloads.limit.set(u64::from(s.speed_limit_kbps) * 1024);
         st.downloads.set_parallel(usize::from(s.parallel_downloads));
         st.downloads.set_remember(s.remember_downloads);
         s.save(&st.home);
     }
-    // These two go through the same code as the Network panel, which also
-    // tells the gateway.
     crate::net_set(app.clone(), net).await?;
     crate::ads_set(app.clone(), ads).await?;
     reload_filters(&app).await;

@@ -447,3 +447,79 @@ async fn a_vpn_login_is_never_replaced_by_a_circuit_name() {
     c.get("http://site.invalid/").send().await.unwrap();
     assert_eq!(log.lock().unwrap()[0], "login ok");
 }
+
+/// Switching the route must also catch a connection that is still being
+/// made, or it would carry on the old way for as long as it lives.
+#[tokio::test]
+async fn a_route_change_catches_a_connection_still_being_made() {
+    // A proxy that takes a moment to answer, then passes everything on.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(&[5, 0]).await;
+                let _ = s.read(&mut buf).await;
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                let _ = s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(b"the old way").await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let old = Upstream::Socks5 {
+        addr: slow.to_string(),
+        user: None,
+        pass: None,
+    };
+    let gw = Gateway::start(old, None).await.unwrap();
+    let mut c = TcpStream::connect(gw.addr()).await.unwrap();
+    c.write_all(&[5, 1, 0]).await.unwrap();
+    let mut two = [0u8; 2];
+    c.read_exact(&mut two).await.unwrap();
+    c.write_all(&[5, 1, 0, 3, 9]).await.unwrap();
+    c.write_all(b"site.test").await.unwrap();
+    c.write_all(&443u16.to_be_bytes()).await.unwrap();
+    // Halfway through, the person picks another route.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    gw.set_upstream(Upstream::Socks5 {
+        addr: "127.0.0.1:9".into(),
+        user: None,
+        pass: None,
+    });
+    let _ = c.write_all(b"hello").await;
+    let mut got = Vec::new();
+    let end = std::time::Duration::from_secs(2);
+    let closed = tokio::time::timeout(end, c.read_to_end(&mut got)).await;
+    assert!(
+        !String::from_utf8_lossy(&got).contains("the old way") && closed.is_ok(),
+        "still open on the old route: {:?}",
+        String::from_utf8_lossy(&got)
+    );
+}
+
+#[tokio::test]
+async fn a_closed_gateway_lets_nothing_out_and_says_why() {
+    let (web, hits) = web_server().await;
+    let why = "Pick a connection first";
+    let gw = Gateway::start(Upstream::Closed { why: why.into() }, None)
+        .await
+        .unwrap();
+    let c = client_via(&gw);
+    assert!(c.get(format!("http://{web}/")).send().await.is_err());
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(gw
+        .check_upstream()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains(why));
+    // Once one is picked, it works.
+    gw.set_upstream(Upstream::default());
+    assert!(c.get(format!("http://{web}/")).send().await.is_ok());
+}

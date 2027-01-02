@@ -122,8 +122,9 @@ struct AppState {
     engine_start: prefs::EngineStart,
     tor_addr: Mutex<Option<String>>,
     shortcut_times: Mutex<Vec<Instant>>,
-    /// The last session saved, to write only when it changes.
+    /// The open tabs as they were last saved, and as they are now.
     saved_session: Mutex<String>,
+    session_now: Mutex<String>,
     /// yt-dlp and Deno: the answer, progress and the loop's wake up.
     tools: media::ToolsState,
 }
@@ -362,14 +363,26 @@ fn save_session(app: &AppHandle, view: &TabsView) {
     let Ok(text) = serde_json::to_string(&session) else {
         return;
     };
-    let mut last = st.saved_session.lock().expect("session");
-    if *last == text {
-        return;
+    let changed =
+        std::mem::replace(&mut *st.session_now.lock().expect("session"), text.clone()) != text;
+    if changed {
+        // Often called on the window thread, which must not wait for a disk.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || write_session(&app));
     }
-    let path = session_path(app);
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-        *last = text;
+}
+
+/// Writes the newest session when it is not on the disk yet. Two calls at
+/// once take turns, and the last one always writes the newest.
+fn write_session(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let mut saved = st.saved_session.lock().expect("session");
+    let now = st.session_now.lock().expect("session").clone();
+    if *saved != now
+        && !now.is_empty()
+        && osprey_core::disk::write_whole(&session_path(app), now.as_bytes()).is_ok()
+    {
+        *saved = now;
     }
 }
 
@@ -1946,8 +1959,40 @@ async fn download_open_folder(app: AppHandle) -> Res<()> {
     Ok(())
 }
 
+/// Clears cookies and site data. The normal profile is cleared through any
+/// tab that uses it, so one is opened when all of them are asleep or only
+/// private ones are left. Otherwise it would look cleared and not be.
 #[tauri::command]
 async fn clear_browsing_data(app: AppHandle) -> Res<()> {
+    let before = app.state::<AppState>().tabs.lock().expect("tabs").active;
+    let helper = if any_normal_tab(&app).is_none() {
+        if app
+            .state::<AppState>()
+            .settings
+            .lock()
+            .expect("settings")
+            .always_private
+        {
+            return Err("Only private tabs are open, and those forget everything when they close. Turn off Private mode to clear the normal profile.".into());
+        }
+        Some(create_tab(&app, None, false)?)
+    } else {
+        None
+    };
+    let done = clear_open_profiles(&app);
+    if let Some(id) = helper {
+        // The engine clears in the background. It may stop if the last tab
+        // of the profile closes under it.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        close_tab(&app, id);
+        if let Some(before) = before {
+            activate(&app, before);
+        }
+    }
+    done
+}
+
+fn clear_open_profiles(app: &AppHandle) -> Res<()> {
     let ids: Vec<u32> = app
         .state::<AppState>()
         .tabs
@@ -1956,7 +2001,7 @@ async fn clear_browsing_data(app: AppHandle) -> Res<()> {
         .order
         .clone();
     for id in ids {
-        if let Some(wv) = tab_webview(&app, id) {
+        if let Some(wv) = tab_webview(app, id) {
             wv.clear_all_browsing_data().map_err(|e| e.to_string())?;
         }
     }
@@ -2258,10 +2303,7 @@ fn main() {
             }
             let builtin = Arc::new(Filters::builtin());
             let tor = tauri::async_runtime::block_on(osprey_core::privacy::find_tor(None)).ok();
-            let upstream = settings
-                .net
-                .upstream(tor.as_deref())
-                .unwrap_or_else(|_| gateway::Upstream::default());
+            let upstream = settings.net.start(tor.as_deref());
             let gw = tauri::async_runtime::block_on(Gateway::start(
                 upstream,
                 settings.block_ads.then(|| builtin.clone()),
@@ -2297,6 +2339,7 @@ fn main() {
                 tor_addr: Mutex::new(tor),
                 shortcut_times: Mutex::new(Vec::new()),
                 saved_session: Mutex::new(String::new()),
+                session_now: Mutex::new(String::new()),
                 tools: media::ToolsState::default(),
             });
 
@@ -2408,6 +2451,7 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 app.state::<AppState>().downloads.save();
+                write_session(app);
             }
         });
 }

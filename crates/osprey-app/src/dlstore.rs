@@ -81,10 +81,8 @@ pub fn save(home: &Path, items: Vec<Saved>) {
     let Ok(text) = serde_json::to_vec(&items) else {
         return;
     };
-    let to = path(home);
-    let tmp = home.join("downloads.json.tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, to);
+    if let Err(e) = osprey_core::disk::write_whole(&path(home), &text) {
+        eprintln!("the download list could not be saved: {e}");
     }
 }
 

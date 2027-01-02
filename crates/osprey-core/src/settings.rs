@@ -87,9 +87,7 @@ impl Settings {
     pub fn save(&self, home: &Path) -> Result<()> {
         std::fs::create_dir_all(home)?;
         let path = Self::path(home);
-        let tmp = home.join("settings.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, &path)?;
+        crate::disk::write_whole(&path, serde_json::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 }

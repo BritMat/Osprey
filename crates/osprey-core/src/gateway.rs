@@ -52,6 +52,11 @@ pub enum Upstream {
         user: Option<String>,
         pass: Option<String>,
     },
+    /// No way out at all, and why. For when it is not known which way was
+    /// meant: going direct then could show the address somebody hides.
+    Closed {
+        why: String,
+    },
 }
 
 impl Default for Upstream {
@@ -86,7 +91,16 @@ impl Upstream {
         let pass = parsed.password().map(crate::percent_decode);
         Ok(match parsed.scheme() {
             "socks5h" | "socks5" => Self::Socks5 { addr, user, pass },
-            "http" | "https" => Self::Http { addr, user, pass },
+            "http" => Self::Http { addr, user, pass },
+            // Only the connection to the proxy itself would need TLS. Without
+            // it the password would go out in plain text.
+            "https" => {
+                return Err(Error::Unsupported(
+                    "proxies with an https:// address are not supported. \
+                     Use the socks5:// or http:// address of your provider"
+                        .into(),
+                ))
+            }
             other => {
                 return Err(Error::Unsupported(format!(
                     "unsupported proxy type '{other}'"
@@ -111,12 +125,13 @@ impl Upstream {
                     user.as_ref().map(|u| format!("{u}@")).unwrap_or_default()
                 )
             }
+            Self::Closed { .. } => "closed, nothing goes out".into(),
         }
     }
 
     fn proxy_addr(&self) -> Option<&str> {
         match self {
-            Self::Direct { .. } => None,
+            Self::Direct { .. } | Self::Closed { .. } => None,
             Self::Socks5 { addr, .. } | Self::Http { addr, .. } => Some(addr),
         }
     }
@@ -184,6 +199,9 @@ impl Gateway {
         tokio::spawn(async move {
             loop {
                 let Ok((stream, peer)) = listener.accept().await else {
+                    // Out of sockets, most likely. Trying again at once
+                    // would only keep a processor busy until some close.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
                 if !peer.ip().is_loopback() {
@@ -244,6 +262,9 @@ impl Gateway {
     /// through it. Direct always passes.
     pub async fn check_upstream(&self) -> Result<()> {
         let up = self.upstream();
+        if let Upstream::Closed { why } = up {
+            return Err(Error::Unsupported(why));
+        }
         let Some(addr) = up.proxy_addr() else {
             return Ok(());
         };
@@ -392,7 +413,9 @@ async fn handle(inner: Arc<Inner>, mut client: TcpStream) -> Result<()> {
         }
     }
 
-    let generation = *inner.generation.borrow();
+    // Listening starts before the route is read, so a change at any moment
+    // from here on ends this connection, also one still being made.
+    let mut changes = inner.generation.subscribe();
     let mut upstream = inner.upstream.read().expect("upstream lock").clone();
     // Pass a client's circuit name on to a SOCKS upstream (Tor) that has
     // no login of its own. A configured VPN login is never replaced.
@@ -409,19 +432,48 @@ async fn handle(inner: Arc<Inner>, mut client: TcpStream) -> Result<()> {
         *pass = Some(String::from_utf8_lossy(&p).into_owned());
     }
 
+    tokio::select! {
+        done = carry(&inner, &mut client, &upstream, &target, port) => done,
+        _ = changes.changed() => Ok(()),
+    }
+}
+
+/// Counts a connection as open for as long as it lives, however it ends.
+struct Open<'a>(&'a AtomicU64);
+
+impl<'a> Open<'a> {
+    fn new(count: &'a AtomicU64) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Connects `client` to its target and passes bytes both ways.
+async fn carry(
+    inner: &Inner,
+    client: &mut TcpStream,
+    upstream: &Upstream,
+    target: &Target,
+    port: u16,
+) -> Result<()> {
     let mut remote =
-        match tokio::time::timeout(CONNECT_TIMEOUT, connect_upstream(&upstream, &target, port))
-            .await
+        match tokio::time::timeout(CONNECT_TIMEOUT, connect_upstream(upstream, target, port)).await
         {
             Ok(Ok(s)) => s,
             Ok(Err((code, msg))) => {
-                fail(&inner, &mut client, code, msg).await;
+                fail(inner, client, code, msg).await;
                 return Ok(());
             }
             Err(_) => {
                 fail(
-                    &inner,
-                    &mut client,
+                    inner,
+                    client,
                     REP_HOST_UNREACHABLE,
                     format!("timed out reaching {}", target.host()),
                 )
@@ -430,27 +482,13 @@ async fn handle(inner: Arc<Inner>, mut client: TcpStream) -> Result<()> {
             }
         };
     let _ = remote.set_nodelay(true);
-    reply(&mut client, REP_OK).await?;
+    reply(client, REP_OK).await?;
 
-    inner.counters.active.fetch_add(1, Ordering::Relaxed);
-    let mut changes = inner.generation.subscribe();
-    let route_changed = async move {
-        loop {
-            if changes.changed().await.is_err() || *changes.borrow() != generation {
-                break;
-            }
-        }
-    };
-    tokio::select! {
-        r = tokio::io::copy_bidirectional(&mut client, &mut remote) => {
-            if let Ok((up, down)) = r {
-                inner.counters.bytes_up.fetch_add(up, Ordering::Relaxed);
-                inner.counters.bytes_down.fetch_add(down, Ordering::Relaxed);
-            }
-        }
-        _ = route_changed => {}
+    let _open = Open::new(&inner.counters.active);
+    if let Ok((up, down)) = tokio::io::copy_bidirectional(client, &mut remote).await {
+        inner.counters.bytes_up.fetch_add(up, Ordering::Relaxed);
+        inner.counters.bytes_down.fetch_add(down, Ordering::Relaxed);
     }
-    inner.counters.active.fetch_sub(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -468,6 +506,7 @@ async fn connect_upstream(
     port: u16,
 ) -> std::result::Result<TcpStream, ConnectError> {
     match upstream {
+        Upstream::Closed { why } => Err((REP_NOT_ALLOWED, why.clone())),
         Upstream::Direct { dns } => connect_direct(dns, target, port).await,
         Upstream::Socks5 { addr, user, pass } => {
             let mut s = TcpStream::connect(addr.as_str())
@@ -725,6 +764,8 @@ mod tests {
             Upstream::from_proxy_url("http://proxy.test:8080").unwrap(),
             Upstream::Http { .. }
         ));
+        // The password would go to it in plain text.
+        assert!(Upstream::from_proxy_url("https://me:secret@proxy.test").is_err());
         let d = Upstream::from_proxy_url("socks5://me:secret@h.test:1")
             .unwrap()
             .describe();

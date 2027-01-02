@@ -26,13 +26,19 @@ pub enum NetMode {
     Vpn { proxy: String },
     /// Tor. The strongest anonymity, and the slowest.
     Tor,
+    /// The saved choice could not be read. Nothing goes out until a new one
+    /// is made, since going direct could show an address somebody hides.
+    Closed,
 }
 
 impl NetMode {
     /// True when sites see another address instead of yours. WebRTC is
     /// then switched off in every tab, since it could reveal your real one.
     pub fn hides_ip(&self) -> bool {
-        matches!(self, Self::Warp | Self::Vpn { .. } | Self::Tor)
+        matches!(
+            self,
+            Self::Warp | Self::Vpn { .. } | Self::Tor | Self::Closed
+        )
     }
 
     pub fn label(&self) -> String {
@@ -48,6 +54,7 @@ impl NetMode {
             Self::Warp => "WARP".into(),
             Self::Vpn { .. } => "VPN".into(),
             Self::Tor => "Tor".into(),
+            Self::Closed => "No connection".into(),
         }
     }
 
@@ -58,6 +65,7 @@ impl NetMode {
             Self::Warp => "warp",
             Self::Vpn { .. } => "vpn",
             Self::Tor => "tor",
+            Self::Closed => "closed",
         }
     }
 
@@ -83,6 +91,19 @@ impl NetMode {
                 user: None,
                 pass: None,
             },
+            Self::Closed => Upstream::Closed {
+                why: "The saved connection could not be read, so nothing is sent. \
+                      Pick one here to carry on."
+                    .into(),
+            },
+        })
+    }
+
+    /// The route at start up. When the saved one does not work any more it
+    /// is closed, never direct.
+    pub fn start(&self, tor_addr: Option<&str>) -> Upstream {
+        self.upstream(tor_addr).unwrap_or_else(|e| Upstream::Closed {
+            why: format!("The saved connection does not work: {e}. Nothing is sent until you change it here."),
         })
     }
 }
@@ -202,20 +223,69 @@ impl AppSettings {
         home.join("browser.json")
     }
 
+    /// The saved settings. No file yet means the defaults. From a damaged
+    /// one everything that can still be read is kept, and the file itself
+    /// is put aside as browser.json.bad.
     pub fn load(home: &Path) -> Self {
-        std::fs::read_to_string(Self::path(home))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        let path = Self::path(home);
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            // There, but not readable: not the same as never saved.
+            Err(_) => String::new(),
+        };
+        let (settings, bad) = Self::read(&text);
+        if !bad.is_empty() {
+            eprintln!(
+                "could not read these settings: {}. The old file is kept as browser.json.bad",
+                bad.join(", ")
+            );
+            let _ = std::fs::copy(&path, home.join("browser.json.bad"));
+        }
+        settings
+    }
+
+    /// Reads settings one by one, so one that makes no sense does not take
+    /// the others with it. Returns the names of those left at their default.
+    /// The connection is the exception: it is closed, not direct.
+    fn read(text: &str) -> (Self, Vec<String>) {
+        use serde_json::Value;
+        let closed = || Self {
+            net: NetMode::Closed,
+            ..Self::default()
+        };
+        let (Ok(Value::Object(saved)), Ok(Value::Object(mut all))) =
+            (serde_json::from_str(text), serde_json::to_value(closed()))
+        else {
+            return (closed(), vec!["all of them".into()]);
+        };
+        // An older file without some of them is fine, and was direct before
+        // there was a choice.
+        if let Ok(s) = serde_json::from_value(Value::Object(saved.clone())) {
+            return (s, Vec::new());
+        }
+        let mut bad = Vec::new();
+        for (name, value) in saved {
+            let before = all.insert(name.clone(), value);
+            if serde_json::from_value::<Self>(Value::Object(all.clone())).is_err() {
+                match before {
+                    Some(b) => all.insert(name.clone(), b),
+                    None => all.remove(&name),
+                };
+                bad.push(name);
+            }
+        }
+        let read = serde_json::from_value(Value::Object(all));
+        (read.unwrap_or_else(|_| closed()), bad)
     }
 
     pub fn save(&self, home: &Path) {
         let _ = std::fs::create_dir_all(home);
-        let tmp = home.join("browser.json.tmp");
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, Self::path(home));
-            }
+        let Ok(text) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        if let Err(e) = osprey_core::disk::write_whole(&Self::path(home), text.as_bytes()) {
+            eprintln!("the settings could not be saved: {e}");
         }
     }
 
@@ -231,6 +301,60 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_file_never_means_direct() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("browser.json");
+        let closed = |s: &AppSettings| {
+            s.net == NetMode::Closed && matches!(s.net.start(None), Upstream::Closed { .. })
+        };
+        // Never saved: the defaults, as on a first start.
+        assert_eq!(AppSettings::load(dir.path()).net, NetMode::Direct);
+        // Empty after a power cut, cut off, or something else entirely.
+        for text in [
+            "",
+            "\0\0\0\0",
+            r#"{"net": {"mode": "tor"}, "theme": "#,
+            "[]",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert!(closed(&AppSettings::load(dir.path())), "{text:?}");
+        }
+        // A connection this version does not know, from a newer one.
+        std::fs::write(&file, r#"{"net": {"mode": "warp9"}, "theme": "ember"}"#).unwrap();
+        let s = AppSettings::load(dir.path());
+        assert!(closed(&s));
+        assert_eq!(s.theme, "ember", "the rest is kept");
+        assert!(dir.path().join("browser.json.bad").exists());
+        // Saving something else does not turn closed into direct.
+        s.save(dir.path());
+        assert!(closed(&AppSettings::load(dir.path())));
+    }
+
+    #[test]
+    fn one_bad_setting_does_not_take_the_others_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"net": {"mode": "tor"}, "always_private": true, "cache_mb": "lots",
+                       "download_style": "fast", "from_the_future": 1}"#;
+        std::fs::write(dir.path().join("browser.json"), text).unwrap();
+        let s = AppSettings::load(dir.path());
+        assert_eq!(
+            (s.net, s.always_private, s.cache_mb),
+            (NetMode::Tor, true, 0)
+        );
+        assert_eq!(s.download_style, DownloadStyle::Fast);
+    }
+
+    #[test]
+    fn a_saved_proxy_that_does_not_work_any_more_is_closed() {
+        let proxy = "https://me:secret@vpn.example".to_string();
+        let up = NetMode::Vpn { proxy }.start(None);
+        assert!(
+            matches!(&up, Upstream::Closed { why } if !why.contains("secret")),
+            "{up:?}"
+        );
+    }
 
     #[test]
     fn modes_map_to_routes() {
