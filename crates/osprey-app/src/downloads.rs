@@ -5,6 +5,7 @@
 //! in `dlstore`, and the picture of what has arrived in `partmap`.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -399,6 +400,21 @@ fn wait_before(try_number: u32) -> Duration {
     Duration::from_secs(u64::from(3 * try_number * try_number).min(60))
 }
 
+/// What went wrong for a moment, in a few words.
+fn hiccup(e: &osprey_core::Error) -> String {
+    match e {
+        osprey_core::Error::Status {
+            status: status @ (408 | 429 | 500..),
+            ..
+        } => format!("The server is busy ({status})"),
+        osprey_core::Error::Status { .. } | osprey_core::Error::WebPage => {
+            "The link may have run out".into()
+        }
+        osprey_core::Error::Changed => "The file changed on the server".into(),
+        _ => "Connection lost".into(),
+    }
+}
+
 /// The reason in plain words, with what to do when there is something.
 fn explain(e: &osprey_core::Error) -> String {
     match e {
@@ -418,9 +434,18 @@ fn explain(e: &osprey_core::Error) -> String {
     }
 }
 
+/// The newest run of a download.
+struct Run {
+    task: tauri::async_runtime::JoinHandle<()>,
+    /// Held by a run until it is really gone. One that was stopped may
+    /// still be writing its last bytes and holding its file name, so the
+    /// next one waits for its turn.
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
 pub struct Manager {
     entries: Mutex<Vec<Entry>>,
-    tasks: Mutex<HashMap<u32, tauri::async_runtime::JoinHandle<()>>>,
+    tasks: Mutex<HashMap<u32, Run>>,
     next: AtomicU32,
     /// The list itself changed: something was added, removed, renamed, or
     /// went from one state to another.
@@ -683,7 +708,9 @@ impl Manager {
                     emit_ui(&app, "download-numbers", running.clone());
                 }
                 if changed || (!running.is_empty() && saved.elapsed() > SAVE) {
-                    me.save();
+                    // Off this thread: it waits for the disk.
+                    let me = me.clone();
+                    let _ = tokio::task::spawn_blocking(move || me.save()).await;
                     saved = Instant::now();
                 }
                 if changed || !running.is_empty() {
@@ -697,10 +724,10 @@ impl Manager {
 
     // ----- what the person asks -----
 
-    fn stop_task(&self, id: u32) -> Option<tauri::async_runtime::JoinHandle<()>> {
-        let handle = self.tasks.lock().expect("tasks").remove(&id)?;
-        handle.abort();
-        Some(handle)
+    fn stop_task(&self, id: u32) {
+        if let Some(run) = self.tasks.lock().expect("tasks").get(&id) {
+            run.task.abort();
+        }
     }
 
     /// Gives a download up. What it has stays until it is removed from the
@@ -795,7 +822,8 @@ impl Manager {
     /// Takes a download off the list. A finished file stays where it is.
     /// What an unfinished one left on disk is deleted.
     pub fn remove(self: &Arc<Self>, id: u32) {
-        let task = self.stop_task(id);
+        self.stop_task(id);
+        let last = self.tasks.lock().expect("tasks").remove(&id);
         let gone = {
             let mut entries = self.entries();
             let at = entries.iter().position(|e| e.job.id == id);
@@ -808,8 +836,8 @@ impl Manager {
         }
         tauri::async_runtime::spawn(async move {
             // The last write may still be on its way to the disk.
-            if let Some(t) = task {
-                let _ = t.await;
+            if let Some(run) = last {
+                drop(run.turn.lock().await);
             }
             for wait in [200, 2000] {
                 tokio::time::sleep(Duration::from_millis(wait)).await;
@@ -838,12 +866,24 @@ impl Manager {
 
     fn run(self: &Arc<Self>, app: AppHandle, id: u32) {
         let me = self.clone();
-        let handle = tauri::async_runtime::spawn(async move {
+        self.replace_task(id, async move {
             let _slot = me.slots.clone().acquire_owned().await;
             me.work(&app, id).await;
-            me.tasks.lock().expect("tasks").remove(&id);
         });
-        self.tasks.lock().expect("tasks").insert(id, handle);
+    }
+
+    /// Starts a run once the one before it is really over.
+    fn replace_task(&self, id: u32, run: impl Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks.lock().expect("tasks");
+        let turn = tasks.get(&id).map(|r| r.turn.clone()).unwrap_or_default();
+        let task = tauri::async_runtime::spawn({
+            let turn = turn.clone();
+            async move {
+                let _turn = turn.lock_owned().await;
+                run.await;
+            }
+        });
+        tasks.insert(id, Run { task, turn });
     }
 
     async fn work(self: &Arc<Self>, app: &AppHandle, id: u32) {
@@ -913,7 +953,8 @@ impl Manager {
                             e.job.busy.clear();
                             e.meter = Meter::new(Instant::now());
                             e.job.note = Some(format!(
-                                "Connection lost. Trying again in {} s ({} of {TRIES})",
+                                "{}. Trying again in {} s ({} of {TRIES})",
+                                hiccup(&err),
                                 w.as_secs(),
                                 e.job.retries
                             ));
@@ -962,6 +1003,50 @@ mod tests {
             total: Some(total),
             unit,
         }
+    }
+
+    /// Pause and then Resume at once: the run that was stopped still holds
+    /// the file name until it is gone, and the next must not miss that.
+    #[test]
+    fn a_new_run_waits_until_the_stopped_one_is_gone() {
+        struct Name(Arc<AtomicBool>);
+        impl Drop for Name {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(50));
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let held = Arc::new(AtomicBool::new(false));
+        let me = Manager::new(None, false);
+        let name = held.clone();
+        me.replace_task(1, async move {
+            name.store(true, Ordering::SeqCst);
+            let _name = Name(name);
+            // Busy for a moment, so the stop comes in the middle of it.
+            std::thread::sleep(Duration::from_millis(50));
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        while !held.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        me.stop_task(1);
+        // One that is stopped while it waits must not let the next one in.
+        me.replace_task(1, std::future::pending());
+        me.stop_task(1);
+        let (tell, told) = std::sync::mpsc::channel();
+        me.replace_task(1, async move {
+            let _ = tell.send(held.load(Ordering::SeqCst));
+        });
+        let still_held = told.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!still_held, "the name was still taken");
+        // And the newest run is the one a stop reaches.
+        me.replace_task(1, std::future::pending());
+        me.stop_task(1);
+        let last = me.tasks.lock().unwrap().remove(&1).unwrap();
+        let ended = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), last.task).await
+        });
+        assert!(ended.is_ok(), "still running");
     }
 
     #[test]
