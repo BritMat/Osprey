@@ -99,7 +99,7 @@ fn base(url: &str, kind: MediaKind, ct: Option<String>) -> MediaInfo {
 /// Looks at what `url` really is. `client` should carry the page's
 /// cookies, referrer and user agent, as many servers refuse otherwise.
 pub async fn inspect(client: &Client, url: &str) -> Result<Verdict> {
-    let resp = client
+    let mut resp = client
         .get(url)
         .await
         .header(RANGE, format!("bytes=0-{}", PEEK - 1))
@@ -128,7 +128,18 @@ pub async fn inspect(client: &Client, url: &str) -> Result<Verdict> {
                 .then(|| resp.content_length())
                 .flatten()
         });
-    let body = resp.bytes().await?.to_vec();
+    // Only the start, also when the server ignores the range. Then this is
+    // the whole video, or a stream that never ends.
+    let mut body: Vec<u8> = Vec::new();
+    while body.len() < PEEK as usize {
+        match resp.chunk().await? {
+            Some(chunk) => body.extend_from_slice(&chunk),
+            None => break,
+        }
+    }
+    drop(resp);
+    // Whether there is more than that, for texts that are needed whole.
+    let cut = total.map_or(body.len() >= PEEK as usize, |t| t > body.len() as u64);
 
     let text_start = String::from_utf8_lossy(&body[..body.len().min(512)])
         .trim_start_matches('\u{feff}')
@@ -137,10 +148,10 @@ pub async fn inspect(client: &Client, url: &str) -> Result<Verdict> {
     let ctv = ct.clone().unwrap_or_default();
 
     if text_start.starts_with("#EXTM3U") || ctv.contains("mpegurl") {
-        return inspect_hls(client, &final_url, &body, total, ct).await;
+        return inspect_hls(client, &final_url, &body, cut, ct).await;
     }
     if ctv.contains("dash+xml") || text_start.contains("<MPD") {
-        return inspect_dash(client, &final_url, &body, total, ct).await;
+        return inspect_dash(client, &final_url, &body, cut, ct).await;
     }
 
     let magic = sniff_magic(&body);
@@ -191,14 +202,13 @@ async fn inspect_hls(
     client: &Client,
     url: &str,
     first: &[u8],
-    total: Option<u64>,
+    cut: bool,
     ct: Option<String>,
 ) -> Result<Verdict> {
     // Playlists are small, but fetch the whole thing if the peek cut it.
-    let text = if total.is_some_and(|t| t > first.len() as u64) {
-        crate::client::ensure_success(client.get(url).await.send().await?)?
-            .text()
-            .await?
+    let text = if cut {
+        let resp = crate::client::ensure_success(client.get(url).await.send().await?)?;
+        crate::client::text_up_to(resp, hls::MAX_PLAYLIST).await?
     } else {
         String::from_utf8_lossy(first).into_owned()
     };
@@ -262,11 +272,11 @@ async fn inspect_dash(
     client: &Client,
     url: &str,
     first: &[u8],
-    total: Option<u64>,
+    cut: bool,
     ct: Option<String>,
 ) -> Result<Verdict> {
     // Manifests are small, but fetch the whole thing if the peek cut it.
-    let parsed = if total.is_some_and(|t| t > first.len() as u64) {
+    let parsed = if cut {
         dash::load(client, url).await.map(|(m, _)| m)
     } else {
         url::Url::parse(url)

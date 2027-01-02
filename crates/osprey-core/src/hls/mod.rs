@@ -21,7 +21,8 @@ pub use parser::{
     parse, pick_audio, pick_variant, MasterPlaylist, MediaPlaylist, Playlist, Segment,
 };
 
-use crate::client::{ensure_success, Client, Clients};
+use crate::client::{content_range, ensure_success, text_up_to, Client, Clients};
+use crate::disk;
 use crate::error::{Error, Result};
 use crate::progress::{Progress, ProgressFn, Unit};
 
@@ -35,9 +36,9 @@ pub struct HlsOptions {
     /// Fetch like a video player: small random gaps between segments.
     /// Pair it with a low `concurrency` for the most natural pattern.
     pub natural: bool,
-    /// Share of pieces allowed to fail (after retries) before the whole
-    /// download fails. A missing piece is a short gap in the video, which
-    /// is better than losing a long download. 0.02 means 2 percent.
+    /// Share of pieces that may be missing before the whole download
+    /// fails. A missing piece is a short gap in the video, which is better
+    /// than losing a long download. 0.02 means 2 percent.
     pub max_missing: f64,
     /// Shared speed limit, when one is set.
     pub limit: Option<std::sync::Arc<crate::limit::SpeedLimit>>,
@@ -68,12 +69,17 @@ pub struct HlsOutput {
     pub audio: Option<PathBuf>,
 }
 
+/// The most a playlist may weigh. A long one is a few megabytes.
+pub(crate) const MAX_PLAYLIST: usize = 32 * 1024 * 1024;
+/// The most a key or an init section may weigh.
+const MAX_SMALL: usize = 64 * 1024 * 1024;
+
 /// Downloads and parses a playlist. Returns the URL after redirects too,
 /// since relative segment paths resolve against it.
 pub async fn load(client: &Client, url: &str) -> Result<(Playlist, Url)> {
     let resp = ensure_success(client.get(url).await.send().await?)?;
     let base = resp.url().clone();
-    let text = resp.text().await?;
+    let text = text_up_to(resp, MAX_PLAYLIST).await?;
     Ok((parse(&text, &base)?, base))
 }
 
@@ -218,53 +224,91 @@ pub(crate) fn decrypt(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<
         .map_err(|_| Error::Parse("segment decryption failed, wrong key or damaged data".into()))
 }
 
+/// Called with each chunk as it arrives: reports bytes and applies the
+/// speed limit while a piece downloads, not only after it is complete,
+/// so the speed shown is smooth and the limit holds.
+type OnChunk<'a> = &'a (dyn Fn(u64) -> futures::future::BoxFuture<'static, ()> + Send + Sync);
+
+/// Whether asking again cannot help. Most refusals stay refusals.
+fn final_answer(e: &Error) -> bool {
+    match e {
+        Error::Status { status, .. } => (400..500).contains(status) && !matches!(status, 408 | 429),
+        Error::WebPage | Error::Unsupported(_) => true,
+        _ => false,
+    }
+}
+
+/// How much of an answer to leave out and how much to take, when `range`
+/// was asked for. A server that does not know ranges sends the whole file,
+/// and the piece is somewhere in it.
+fn cut_out(resp: &reqwest::Response, range: parser::ByteRange, from: u64) -> Result<(u64, u64)> {
+    let left = range.offset + range.length - from;
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Ok((from, left));
+    }
+    match content_range(resp) {
+        Some((start, _)) if start != from => Err(Error::Unsupported(format!(
+            "{} sent another part of the file than it was asked for",
+            resp.url()
+        ))),
+        _ => Ok((0, left)),
+    }
+}
+
+/// True for the start of a web page. Servers send one in place of a piece
+/// when a login or a link ran out, often with status 200.
+fn is_web_page(start: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&start[..start.len().min(256)]).to_ascii_lowercase();
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with("<!doctype html") || text.starts_with("<html")
+}
+
+/// Fetches something small, a key or an init section, into memory.
 async fn fetch_bytes(
     client: &Client,
     uri: &Url,
     range: Option<parser::ByteRange>,
     retries: u32,
 ) -> Result<Vec<u8>> {
-    fetch_counted(client, uri, range, retries, None).await
-}
-
-/// Called with each chunk as it arrives: reports bytes and applies the
-/// speed limit while a piece downloads, not only after it is complete,
-/// so the speed shown is smooth and the limit holds.
-type OnChunk<'a> = &'a (dyn Fn(u64) -> futures::future::BoxFuture<'static, ()> + Send + Sync);
-
-async fn fetch_counted(
-    client: &Client,
-    uri: &Url,
-    range: Option<parser::ByteRange>,
-    retries: u32,
-    on_chunk: Option<OnChunk<'_>>,
-) -> Result<Vec<u8>> {
     let mut attempt = 0;
     loop {
-        let mut req = client.get(uri).await;
-        if let Some(r) = range {
-            req = req.header(RANGE, r.header_value());
-        }
         let result = async {
+            let mut req = client.get(uri).await;
+            if let Some(r) = range {
+                req = req.header(RANGE, r.header_value());
+            }
             let mut resp = ensure_success(req.send().await?)?;
-            let mut body =
-                Vec::with_capacity(resp.content_length().unwrap_or(0).min(64 << 20) as usize);
+            let (mut skip, take) = match range {
+                Some(r) => cut_out(&resp, r, r.offset)?,
+                None => (0, u64::MAX),
+            };
+            let mut body = Vec::new();
             while let Some(chunk) = resp.chunk().await? {
-                body.extend_from_slice(&chunk);
-                if let Some(f) = on_chunk {
-                    f(chunk.len() as u64).await;
+                let out = skip.min(chunk.len() as u64) as usize;
+                skip -= out as u64;
+                body.extend_from_slice(&chunk[out..]);
+                if body.len() as u64 >= take {
+                    break;
                 }
+                if body.len() > MAX_SMALL {
+                    return Err(Error::Unsupported(format!(
+                        "{uri} is too big for a key or the start of a video"
+                    )));
+                }
+            }
+            body.truncate(usize::try_from(take).unwrap_or(usize::MAX));
+            if range.is_some() && (body.len() as u64) < take {
+                return Err(closed_early());
+            }
+            if is_web_page(&body) {
+                return Err(Error::WebPage);
             }
             Ok::<_, Error>(body)
         }
         .await;
         match result {
             Ok(b) => return Ok(b),
-            // 4xx other than 429 will not get better by retrying.
-            Err(Error::Status { status, .. }) if (400..500).contains(&status) && status != 429 => {
-                return result;
-            }
-            Err(e) if attempt >= retries => return Err(e),
+            Err(e) if attempt >= retries || final_answer(&e) => return Err(e),
             Err(_) => {
                 attempt += 1;
                 tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
@@ -273,11 +317,12 @@ async fn fetch_counted(
     }
 }
 
-/// The start of a `Content-Range: bytes START-END/SIZE` answer.
-fn content_range_start(resp: &reqwest::Response) -> Option<u64> {
-    let value = resp.headers().get(reqwest::header::CONTENT_RANGE)?;
-    let rest = value.to_str().ok()?.trim().strip_prefix("bytes ")?;
-    rest.split('-').next()?.trim().parse().ok()
+fn closed_early() -> Error {
+    std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "the connection closed before a piece was complete",
+    )
+    .into()
 }
 
 /// Fetches one piece into `part` as it arrives, carrying on from what is
@@ -294,7 +339,6 @@ async fn fetch_to_file(
 ) -> Result<()> {
     use tokio::io::AsyncWriteExt as _;
     let mut attempt = 0;
-    let mut started_over = false;
     loop {
         let mut have = fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
         if let Some(r) = range {
@@ -318,51 +362,59 @@ async fn fetch_to_file(
         }
         let result = async {
             let resp = req.send().await?;
-            let resp = ensure_success(resp)?;
+            let mut resp = ensure_success(resp)?;
             let carry_on = have > 0
                 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
-                && content_range_start(&resp) == Some(start);
+                && content_range(&resp).is_some_and(|(from, _)| from == start);
             if have > 0 && !carry_on {
-                // The server would not give just the rest. Start the piece
-                // again from nothing, once.
+                // The server would not give just the rest.
                 return Ok(false);
             }
+            let (mut skip, mut left) = match range {
+                Some(r) => cut_out(&resp, r, start)?,
+                None => (0, u64::MAX),
+            };
             let file = if carry_on {
                 fs::OpenOptions::new().append(true).open(part).await?
             } else {
                 fs::File::create(part).await?
             };
             let mut out = tokio::io::BufWriter::with_capacity(64 * 1024, file);
-            let mut resp = resp;
-            while let Some(chunk) = resp.chunk().await? {
-                out.write_all(&chunk).await?;
+            let mut first = !carry_on;
+            while left > 0 {
+                let Some(chunk) = resp.chunk().await? else {
+                    break;
+                };
+                let gone = skip.min(chunk.len() as u64);
+                skip -= gone;
+                let chunk = &chunk[gone as usize..];
+                let chunk = &chunk[..left.min(chunk.len() as u64) as usize];
+                if chunk.is_empty() {
+                    continue;
+                }
+                if std::mem::take(&mut first) && is_web_page(chunk) {
+                    return Err(Error::WebPage);
+                }
+                out.write_all(chunk).await?;
+                left -= chunk.len() as u64;
                 on_chunk(chunk.len() as u64).await;
             }
             out.flush().await?;
+            if range.is_some() && left > 0 {
+                return Err(closed_early());
+            }
             Ok::<_, Error>(true)
         }
         .await;
         match result {
             Ok(true) => return Ok(()),
-            Ok(false) if !started_over => {
-                started_over = true;
-                let _ = fs::remove_file(part).await;
-            }
-            Ok(false) => {
-                return Err(Error::Unsupported(format!(
-                    "{uri} did not send the rest of a piece"
-                )))
-            }
+            // Start the piece again from nothing. This cannot go round for
+            // ever: there is only something to throw away after a failure,
+            // and those are counted below.
+            Ok(false) => fs::remove_file(part).await?,
             // 416 means what is on disk does not fit the piece any more.
-            Err(Error::Status { status: 416, .. }) if have > 0 && !started_over => {
-                started_over = true;
-                let _ = fs::remove_file(part).await;
-            }
-            // 4xx other than 429 will not get better by retrying.
-            Err(Error::Status { status, .. }) if (400..500).contains(&status) && status != 429 => {
-                return result.map(|_| ());
-            }
-            Err(e) if attempt >= retries => return Err(e),
+            Err(Error::Status { status: 416, .. }) if have > 0 => fs::remove_file(part).await?,
+            Err(e) if attempt >= retries || final_answer(&e) => return Err(e),
             // A retry carries on from what arrived before the error.
             Err(_) => {
                 attempt += 1;
@@ -372,11 +424,20 @@ async fn fetch_to_file(
     }
 }
 
-async fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    let tmp = crate::direct::with_suffix(path, ".tmp");
-    fs::write(&tmp, data).await?;
-    fs::rename(&tmp, path).await?;
-    Ok(())
+/// Asks again for the start of a piece that came through before. It tells
+/// a piece the server cannot give, a short gap, from a link or a login
+/// that ran out or a connection that is gone. Then the missing pieces are
+/// still there, and the download must not pass as finished without them.
+async fn still_served(client: &Client, seg: &parser::Segment) -> bool {
+    let offset = seg.byte_range.map_or(0, |r| r.offset);
+    let ask = async {
+        let req = client.get(&seg.uri).await;
+        let range = format!("bytes={offset}-{}", offset + 255);
+        let mut resp = ensure_success(req.header(RANGE, range).send().await?)?;
+        let start = resp.chunk().await?.unwrap_or_default();
+        Ok::<_, Error>(!start.is_empty() && !is_web_page(&start))
+    };
+    ask.await.unwrap_or(false)
 }
 
 /// Downloads the pieces of a playlist made elsewhere (DASH) and joins
@@ -408,17 +469,21 @@ pub(crate) async fn download_pieces(
 /// good while the list of pieces is still the same. A site can send another
 /// list for the same address, with other ads in it for example. The lengths
 /// of the pieces tell: their addresses often change from visit to visit.
-async fn keep_pieces_of_this_list(seg_dir: &Path, pl: &MediaPlaylist) -> Result<()> {
+fn mark_of_list(pl: &MediaPlaylist) -> String {
     let lengths: Vec<String> = pl
         .segments
         .iter()
         .map(|s| format!("{:.3}", s.duration))
         .collect();
-    let now = format!(
+    format!(
         "{} {:016x}",
         lengths.len(),
         crate::fnv1a(&lengths.join(" "))
-    );
+    )
+}
+
+async fn keep_pieces_of_this_list(seg_dir: &Path, pl: &MediaPlaylist) -> Result<()> {
+    let now = mark_of_list(pl);
     let note = seg_dir.join("list.txt");
     let before = fs::read_to_string(&note).await.ok();
     if before.as_deref() == Some(now.as_str()) {
@@ -428,7 +493,17 @@ async fn keep_pieces_of_this_list(seg_dir: &Path, pl: &MediaPlaylist) -> Result<
         fs::remove_dir_all(seg_dir).await?;
         fs::create_dir_all(seg_dir).await?;
     }
-    write_atomic(&note, now.as_bytes()).await
+    disk::write_whole_async(&note, now.into_bytes()).await?;
+    Ok(())
+}
+
+/// Tells about pieces that are missing for good.
+fn tell_gaps(missing: usize, of: usize, progress: &ProgressFn) {
+    if missing > 0 {
+        progress(Progress::Status(format!(
+            "{missing} of {of} pieces could not be fetched, the video has short gaps there"
+        )));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -443,6 +518,33 @@ async fn download_media(
     ext: Option<&str>,
 ) -> Result<PathBuf> {
     let client = clients.first();
+    let count = pl.segments.len();
+    let has_init = pl.segments.iter().any(|s| s.map.is_some());
+    let ext = ext.unwrap_or(if has_init { "mp4" } else { "ts" });
+    let out_path = work_dir.join(format!("{name}.{ext}"));
+    progress(Progress::Start {
+        label: name.to_string(),
+        total: Some(count as u64),
+        unit: Unit::Segments,
+    });
+
+    // An earlier run may have got as far as joining the pieces. The note
+    // says which list they were from, and how many were missing.
+    let joined_note = work_dir.join(format!("{name}.joined"));
+    let note = fs::read_to_string(&joined_note).await.unwrap_or_default();
+    if let Some((mark, missing)) = note.rsplit_once(' ') {
+        if mark == mark_of_list(pl) && fs::try_exists(&out_path).await? {
+            progress(Progress::Have {
+                at: 0,
+                n: count as u64,
+            });
+            progress(Progress::Finish);
+            tell_gaps(missing.parse().unwrap_or(0), count, &progress);
+            return Ok(out_path);
+        }
+    }
+    let _ = fs::remove_file(&joined_note).await;
+
     let seg_dir = work_dir.join(format!("{name}_segments"));
     fs::create_dir_all(&seg_dir).await?;
     keep_pieces_of_this_list(&seg_dir, pl).await?;
@@ -461,110 +563,104 @@ async fn download_media(
         let path = seg_dir.join(format!("init_{i}.mp4"));
         if !fs::try_exists(&path).await? {
             let data = fetch_bytes(client, &m.uri, m.byte_range, opts.retries).await?;
-            write_atomic(&path, &data).await?;
+            disk::write_whole_async(&path, data).await?;
         }
         map_files.insert(m.clone(), path);
     }
 
-    progress(Progress::Start {
-        label: name.to_string(),
-        total: Some(pl.segments.len() as u64),
-        unit: Unit::Segments,
-    });
-
-    let seg_dir_ref = &seg_dir;
-    let progress_ref = &progress;
+    let allowed_missing = (count as f64 * opts.max_missing.clamp(0.0, 0.2)).floor() as usize;
     let failed: std::sync::Mutex<Vec<(usize, Error)>> = std::sync::Mutex::new(Vec::new());
-    let failed_ref = &failed;
-    let allowed_missing =
-        (pl.segments.len() as f64 * opts.max_missing.clamp(0.0, 0.2)).floor() as usize;
-    stream::iter(pl.segments.iter().enumerate())
-        .for_each_concurrent(opts.concurrency.max(1), |(i, seg)| async move {
+    let too_many = || failed.lock().expect("failed lock").len() > allowed_missing;
+    let piece_path = |i: usize| seg_dir.join(format!("{i:06}.seg"));
+
+    let fetch_piece = |i: usize| {
+        let (path, part) = (piece_path(i), seg_dir.join(format!("{i:06}.part")));
+        let (seg, client) = (&pl.segments[i], clients.pick(i));
+        let (progress, failed, too_many) = (&progress, &failed, &too_many);
+        async move {
             // Stop starting new pieces once too many have failed.
-            if failed_ref.lock().expect("failed lock").len() > allowed_missing {
+            if too_many() {
                 return;
             }
-            let path = seg_dir_ref.join(format!("{i:06}.seg"));
             let reusable = fs::metadata(&path)
                 .await
                 .map(|m| m.len() > 0)
                 .unwrap_or(false);
             if reusable {
-                progress_ref(Progress::Have { at: i as u64, n: 1 });
-            } else {
-                if opts.natural {
-                    // Small random gaps, like a player filling its buffer.
-                    tokio::time::sleep(natural_gap(i)).await;
-                }
-                let client = clients.pick(i);
-                let on_chunk = {
-                    let progress = progress_ref.clone();
-                    let limit = opts.limit.clone();
-                    move |n: u64| -> futures::future::BoxFuture<'static, ()> {
-                        progress(Progress::Bytes(n));
-                        let limit = limit.clone();
-                        Box::pin(async move {
-                            if let Some(l) = limit {
-                                l.take(n).await;
-                            }
-                        })
-                    }
-                };
-                let piece = async {
-                    // Half-fetched pieces stay in `.part` across a pause.
-                    let part = seg_dir_ref.join(format!("{i:06}.part"));
-                    fetch_to_file(
-                        client,
-                        &seg.uri,
-                        seg.byte_range,
-                        &part,
-                        opts.retries,
-                        &on_chunk,
-                    )
-                    .await?;
-                    match &seg.key {
-                        Some(k) => {
-                            let key = keys.get(client, &k.uri, opts.retries).await?;
-                            let iv = k.iv.unwrap_or_else(|| sequence_iv(seg.sequence));
-                            let raw = fs::read(&part).await?;
-                            write_atomic(&path, &decrypt(&raw, &key, &iv)?).await?;
-                            let _ = fs::remove_file(&part).await;
-                        }
-                        None => fs::rename(&part, &path).await?,
-                    }
-                    Ok::<(), Error>(())
-                };
-                match piece.await {
-                    Ok(()) => {}
-                    Err(e) => {
-                        failed_ref.lock().expect("failed lock").push((i, e));
-                        return;
-                    }
-                }
-                progress_ref(Progress::Advance { at: i as u64, n: 1 });
+                progress(Progress::Have { at: i as u64, n: 1 });
+                return;
             }
-        })
+            if opts.natural {
+                // Small random gaps, like a player filling its buffer.
+                tokio::time::sleep(natural_gap(i)).await;
+            }
+            let on_chunk = {
+                let progress = progress.clone();
+                let limit = opts.limit.clone();
+                move |n: u64| -> futures::future::BoxFuture<'static, ()> {
+                    progress(Progress::Bytes(n));
+                    let limit = limit.clone();
+                    Box::pin(async move {
+                        if let Some(l) = limit {
+                            l.take(n).await;
+                        }
+                    })
+                }
+            };
+            let piece = async {
+                // Half-fetched pieces stay in `.part` across a pause.
+                let range = seg.byte_range;
+                fetch_to_file(client, &seg.uri, range, &part, opts.retries, &on_chunk).await?;
+                let Some(k) = &seg.key else {
+                    disk::settle(&part).await?;
+                    fs::rename(&part, &path).await?;
+                    return Ok(());
+                };
+                let key = keys.get(client, &k.uri, opts.retries).await?;
+                let iv = k.iv.unwrap_or_else(|| sequence_iv(seg.sequence));
+                let plain = decrypt(&fs::read(&part).await?, &key, &iv);
+                // A damaged piece goes too, or the next try would find it
+                // and take it for whole.
+                let _ = fs::remove_file(&part).await;
+                disk::write_whole_async(&path, plain?).await?;
+                Ok::<(), Error>(())
+            };
+            match piece.await {
+                Ok(()) => progress(Progress::Advance { at: i as u64, n: 1 }),
+                Err(e) => failed.lock().expect("failed lock").push((i, e)),
+            }
+        }
+    };
+    let at_once = opts.concurrency.max(1);
+    stream::iter(0..count)
+        .for_each_concurrent(at_once, fetch_piece)
         .await;
-    progress(Progress::Finish);
-
+    // What failed gets one more chance at the end, when a server that was
+    // busy for a moment has had time to recover.
+    if !too_many() {
+        let again = std::mem::take(&mut *failed.lock().expect("failed lock"));
+        stream::iter(again.into_iter().map(|(i, _)| i))
+            .for_each_concurrent(at_once, fetch_piece)
+            .await;
+    }
+    let too_many = too_many();
     let failed = failed.into_inner().expect("failed lock");
-    if failed.len() > allowed_missing {
-        let (_, first) = failed.into_iter().next().expect("at least one failure");
-        return Err(first);
-    }
     let missing: std::collections::HashSet<usize> = failed.iter().map(|(i, _)| *i).collect();
-    if !missing.is_empty() {
-        progress(Progress::Status(format!(
-            "{} of {} pieces could not be fetched, the video has short gaps there",
-            missing.len(),
-            pl.segments.len()
-        )));
+    if let Some((_, first)) = failed.into_iter().next() {
+        let arrived = (0..count).rev().find(|i| !missing.contains(i));
+        let only_gaps = match arrived {
+            Some(i) if !too_many => still_served(client, &pl.segments[i]).await,
+            _ => false,
+        };
+        if !only_gaps {
+            return Err(first);
+        }
     }
+    progress(Progress::Finish);
+    tell_gaps(missing.len(), count, &progress);
 
     // Join everything in playlist order, inserting init sections where
     // they start or change.
-    let ext = ext.unwrap_or(if maps.is_empty() { "ts" } else { "mp4" });
-    let out_path = work_dir.join(format!("{name}.{ext}"));
     let mut out = fs::File::create(&out_path).await?;
     let mut current_map: Option<&parser::InitMap> = None;
     for (i, seg) in pl.segments.iter().enumerate() {
@@ -578,10 +674,16 @@ async fn download_media(
         if missing.contains(&i) {
             continue;
         }
-        let mut f = fs::File::open(seg_dir.join(format!("{i:06}.seg"))).await?;
+        let mut f = fs::File::open(piece_path(i)).await?;
         tokio::io::copy(&mut f, &mut out).await?;
     }
     out.flush().await?;
+    out.sync_data().await?;
+    drop(out);
+    // ffmpeg needs room for another copy, so the pieces go first.
+    let note = format!("{} {}", mark_of_list(pl), missing.len());
+    disk::write_whole_async(&joined_note, note.into_bytes()).await?;
+    let _ = fs::remove_dir_all(&seg_dir).await;
     Ok(out_path)
 }
 

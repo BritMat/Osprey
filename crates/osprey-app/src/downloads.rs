@@ -387,6 +387,9 @@ fn worth_retrying(e: &osprey_core::Error, tries: u32, got_some: bool) -> bool {
             401 | 403 | 410 => got_some && tries == 0,
             _ => false,
         },
+        // A login page where a piece should be, the same story.
+        osprey_core::Error::WebPage => got_some && tries == 0,
+        osprey_core::Error::Changed => true,
         _ => false,
     }
 }

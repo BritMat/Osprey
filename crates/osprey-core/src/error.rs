@@ -29,6 +29,12 @@ pub enum Error {
     #[error("the server stopped sending the file in parts")]
     NoParts,
 
+    #[error("the file changed on the server while it was downloading")]
+    Changed,
+
+    #[error("the server sent a web page instead of the video. You may have to log in again, or open the page and pick the video again")]
+    WebPage,
+
     #[error("{0}")]
     Unsupported(String),
 }

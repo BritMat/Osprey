@@ -365,6 +365,32 @@ pub fn build_clients(opts: &RequestOptions) -> Result<Clients> {
     Ok(Clients(Arc::new(v)))
 }
 
+/// Where a partial answer starts and how big the whole file is, from its
+/// `Content-Range: bytes START-END/SIZE`.
+pub(crate) fn content_range(resp: &Response) -> Option<(u64, Option<u64>)> {
+    let value = resp.headers().get(reqwest::header::CONTENT_RANGE)?;
+    let rest = value.to_str().ok()?.trim().strip_prefix("bytes")?.trim();
+    let (span, size) = rest.split_once('/')?;
+    let start = span.split('-').next()?.trim().parse().ok()?;
+    Some((start, size.trim().parse().ok()))
+}
+
+/// Reads an answer as text, up to `max` bytes. A playlist or a page is
+/// small. Something that is not, or never ends, must not fill the memory.
+pub(crate) async fn text_up_to(mut resp: Response, max: usize) -> Result<String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        body.extend_from_slice(&chunk);
+        if body.len() > max {
+            return Err(Error::Parse(format!(
+                "{} is too big to be a playlist or a page",
+                resp.url()
+            )));
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
 /// Turns a non 2xx response into a readable error.
 pub fn ensure_success(resp: Response) -> Result<Response> {
     let status = resp.status();

@@ -10,6 +10,7 @@ pub mod client;
 pub mod dash;
 pub mod detect;
 pub mod direct;
+pub mod disk;
 pub mod error;
 pub mod ffmpeg;
 pub mod filter;
