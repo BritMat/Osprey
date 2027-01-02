@@ -3,7 +3,38 @@
 ## v0.4.0
 
 Downloads that survive a restart, a page to manage them, and a calmer
-interface.
+interface. It also closes a hole in 0.2.0 and 0.3.0 that could give your
+cookies for one site to another one, so please update.
+
+### Checked from end to end
+
+Everything was read through once more for what can go wrong.
+`docs/what-can-fail.md` has the list, and `docs/security.md` the holes.
+
+- **Cookies and logins only go to the site they belong to.** A playlist or a
+  redirect could make BM Osprey send them to any other server.
+- When the settings cannot be read or the saved route no longer works,
+  nothing is sent until you pick one. Before, it went out directly.
+- Changing the route also ends connections that were still being made, and
+  importing settings puts open tabs on the new route.
+- A file that changes on the server while it downloads starts again, and
+  parts from the wrong place in a file are never used.
+- A link that runs out near the end no longer gives a video without its
+  ending that says finished. Pieces that failed get a second chance first.
+- One slow or stuck connection no longer holds up the end. A free one takes
+  half of what it has left. With one connection in eight much slower, a 64
+  MB file took 3.0 s instead of 15.5 s on a test server.
+- Downloads are safer in a power cut, streams need less room on the disk,
+  and Resume right after Pause no longer starts a second file.
+- Only one copy of BM Osprey runs at a time. Starting it again opens the
+  address in the window you have.
+- A tab that plays sound or has text you typed stays awake.
+- Long titles keep their extension, and the speed limit holds when it is
+  set very low.
+- Text mode reads pages in older encodings.
+- On Windows: Show in folder works with spaces and commas in the path, no
+  black window while a video is joined, and files are marked as coming from
+  the web, so Windows warns before it runs a program.
 
 ### Downloads you can trust, and a new interface
 
@@ -64,7 +95,8 @@ interface.
 
 The real app was used on Linux, in a virtual screen and with local test
 files. A file and an encrypted stream were both cut off in the middle,
-carried on after a restart, and came out the same as the original. The
+carried on after a restart, and came out the same as the original. So did a
+file that was paused and resumed three times in two seconds. The
 Windows and macOS versions are built and pass the same automatic tests,
 but nobody has used this version by hand there yet. It has not been tried
 on real video sites or with a screen reader.

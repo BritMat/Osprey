@@ -1,8 +1,60 @@
 # Progress
 
-Last updated: 1 Jan 2027, by Claude in a cloud session (no Windows build).
+Last updated: 2 Jan 2027, by Claude in a cloud session (no Windows machine).
+
+## Checked from end to end, branch `v0.4-checked` (2 Jan 2027)
+
+Bristo asked to go over everything with the operational excellence skill,
+look for bugs and improvements, and do what is needed. The branch starts
+from `main` at `e172e64`, where 0.4.0 is merged but not released yet, so all
+of this can still go into 0.4.0.
+
+Done. The cookie, wrong bytes, stuck connection and pause faults were shown
+with a test that failed before the fix. The rest got a test together with
+the fix, or was seen in the real app, unless it says otherwise:
+
+- Cookies and logins went to every server a playlist names. This is in the
+  published 0.2.0 and 0.3.0 (`docs/security.md`).
+- Damaged settings and dead proxies start closed, not direct.
+- A route change also ends connections still being made.
+- The file downloader compares every answer with its notes, and a free
+  connection takes half of what the slowest has left.
+- The piece downloader: byte ranges on servers without them, login pages in
+  place of pieces, a second chance at the end, real gaps told from a link
+  that ran out, and half the extra disk space.
+- Power cut safety: bytes before notes. Not tested, it cannot be staged.
+- Names, the speed limit, file names in headers, pages in old encodings,
+  a size limit for every text.
+- Resume right after Pause waits for its turn.
+- One copy per data folder, tabs in use stay awake, Explorer's arguments,
+  the mark of the web, ffmpeg without a window.
+- `release.yml` publishes all four builds together or none, and CI has a
+  fixed Rust version with a weekly run on the newest.
+
+`docs/what-can-fail.md` has the scores and what is still open.
+
+Checked: fmt, clippy with Rust 1.97, 1.101 and for Windows, 265 tests, 48
+of 48 interface checks, the user script tests, and the real app under Xvfb:
+damaged settings, a second start, pause and resume in a hurry (the file is
+the same as the original), which tabs go to sleep, Clear data with only a
+private tab open, and a 720p HLS download. Measured before and after in
+`docs/performance.md`.
+
+Not checked: anything by hand on Windows or macOS, and any real site.
+
+Next:
+
+1. Merge the pull request of this branch, then publish 0.4.0 (the tag
+   `v0.4.0` on `main`). A cloud session may not push tags.
+2. On Windows: use it for an evening, `dev page "URL" 30 0` on a VK or
+   ok.ru episode, `scripts\measure.py`, and
+   `osprey privacy check --dns https://dns.quad9.net/dns-query`.
+3. Then ROADMAP.md, v0.5.
 
 ## Release 0.4.0 (1 Jan 2027)
+
+Update on 2 Jan 2027: everything is merged, the tag is not there yet,
+because the cloud session may not push tags.
 
 Bristo asked to push the release. It holds PR #3 (roadmap), #4 (solid
 ground) and #5 (the rebuild), merged into `main` in that order with merge

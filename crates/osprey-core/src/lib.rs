@@ -10,6 +10,7 @@ pub mod client;
 pub mod dash;
 pub mod detect;
 pub mod direct;
+pub mod disk;
 pub mod error;
 pub mod ffmpeg;
 pub mod filter;
@@ -68,7 +69,7 @@ fn work_dir(parent: &Path, url: &str) -> PathBuf {
 }
 
 pub use bypass::{bypass, Bypassed};
-pub use client::{build_client, RequestOptions};
+pub use client::{build_client, Client, CookieLookup, RequestOptions};
 pub use detect::{classify, scan_text, FoundMedia, MediaKind};
 pub use direct::DirectOptions;
 pub use error::{Error, Result};
@@ -368,26 +369,60 @@ pub(crate) fn percent_decode(s: &str) -> String {
         .into_owned()
 }
 
-/// Makes a name safe on Windows, macOS and Linux.
+/// The longest file name BM Osprey gives, in bytes. Linux and macOS stop at
+/// 255, and a running download adds endings of its own.
+pub const MAX_NAME: usize = 200;
+
+/// Makes a name safe on Windows, macOS and Linux. A long one loses the end
+/// of its title, never its extension.
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
+        .filter(|c| !turns_text_around(*c))
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
             c => c,
         })
         .collect();
-    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    let reserved = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "LPT1", "LPT2", "LPT3",
-    ];
-    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if cleaned.is_empty() || reserved.contains(&stem.as_str()) {
-        format!("_{cleaned}")
-    } else {
-        cleaned.chars().take(180).collect()
+    let mut cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    let stem = cleaned.split('.').next().unwrap_or("").trim_end();
+    if cleaned.is_empty() || is_reserved(stem) {
+        cleaned.insert(0, '_');
     }
+    if cleaned.len() <= MAX_NAME {
+        return cleaned;
+    }
+    let is_ext = |e: &str| (1..=10).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_graphic());
+    match cleaned.rsplit_once('.').filter(|(_, e)| is_ext(e)) {
+        Some((title, ext)) => format!("{}.{ext}", shorten(title, MAX_NAME - ext.len() - 1)),
+        None => shorten(&cleaned, MAX_NAME).to_string(),
+    }
+}
+
+/// Invisible characters that change the direction of the text after them.
+/// With one of them `gpj.exe` can be shown as `exe.jpg`.
+fn turns_text_around(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Names Windows keeps for devices, whatever comes after the dot.
+fn is_reserved(stem: &str) -> bool {
+    let stem = stem.to_ascii_uppercase();
+    let port = |p: &str| {
+        let number = stem.strip_prefix(p);
+        number.is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || port("COM") || port("LPT")
+}
+
+/// The start of `text`, at most `max` bytes and never half a letter.
+pub fn shorten(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].trim_end_matches(['.', ' '])
 }
 
 async fn resolve_output(output: Option<&Path>, default_name: &str) -> Result<PathBuf> {
@@ -474,5 +509,15 @@ mod tests {
         assert_eq!(sanitize_filename("CON.mp4"), "_CON.mp4");
         assert_eq!(sanitize_filename("  "), "_");
         assert_eq!(sanitize_filename("clip. "), "clip");
+        assert_eq!(sanitize_filename("com7 .txt"), "_com7 .txt");
+        assert_eq!(sanitize_filename("com10.txt"), "com10.txt");
+        assert_eq!(sanitize_filename("gpj\u{202e}.exe"), "gpj.exe");
+        // Three bytes a letter, as Malayalam and Chinese have.
+        for title in ["\u{0d15}".repeat(150), "a".repeat(300), "x. ".repeat(90)] {
+            let name = sanitize_filename(&format!("{title}.mp4"));
+            assert!(name.len() <= MAX_NAME && name.ends_with(".mp4"), "{name}");
+            assert!(!name.ends_with(" .mp4"), "{name}");
+        }
+        assert!(sanitize_filename(&"\u{4e00}".repeat(100)).len() <= MAX_NAME);
     }
 }

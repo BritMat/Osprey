@@ -27,8 +27,8 @@ listings, and where BM Osprey stands on 30 Dec 2026.
 
 | 1DM+ | BM Osprey now | Plan |
 |---|---|---|
-| Up to 32 parts per download | 4 (Natural) or 8 (Fast), split once at the start | v0.5 |
-| Parts split again to keep the speed up | No | v0.5 |
+| Up to 32 parts per download | 4 (Natural) or 8 (Fast) connections | v0.5 |
+| Parts split again to keep the speed up | Yes, a free connection takes half of what the slowest has left | |
 | Up to 30 downloads at once | Up to 6 from Settings, 10 in the settings file | v0.5 |
 | Unlimited retries with a set delay | 6 automatic retries, up to a minute apart, given back with every new byte | v0.5 |
 | Pause all, start all, remove all | Pause all, Resume all, Clear finished | |
@@ -156,9 +156,9 @@ level with 1DM+.
 
 Engine:
 
-- [ ] Parts that split again: when a part finishes, the slowest one left is
-      split and the free connection takes half. 1DM's advanced method also
-      queues parts to hold the speed steady
+- [x] Parts that split again: when a part finishes, the slowest one left is
+      split and the free connection takes half. Done in 0.4.0, for files.
+      Pieces of a stream are small and need no splitting
 - [ ] Connections per download as a number, 1 to 32, with Natural and Fast
       kept as quick choices
 - [ ] Up to 30 downloads at once

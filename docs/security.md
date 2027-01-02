@@ -1,6 +1,20 @@
 # Security checks
 
-How BM Osprey watches the code it is built from and the tools it runs.
+How BM Osprey watches the code it is built from and the tools it runs, and
+the holes that were found in BM Osprey itself.
+
+## Found in BM Osprey
+
+| Versions | Fixed in | Problem |
+|---|---|---|
+| 0.2.0, 0.3.0 | 0.4.0 | **Cookies went to servers they do not belong to.** To check, preview or save a video, BM Osprey sends the page's cookies and login, as the player does. It sent them with every request of that download. A playlist can name its pieces, keys and sound on any server, and a redirect can lead to one, so a hostile page could get the cookies of the site the video was asked from, and use that account. The check runs by itself for what a page plays, so nothing had to be clicked. Now every address gets only its own cookies, asked from the browser for that address, and a login header only goes to the host it was for (`client.rs`, `tests/secrets.rs`) |
+| 0.2.0, 0.3.0 | 0.4.0 | A settings file that could not be read, or a saved proxy that no longer works, started BM Osprey with a direct connection. Now nothing is sent until a route is picked |
+| 0.2.0, 0.3.0 | 0.4.0 | The name and password for a proxy with an `https://` address were sent to it unprotected. Such a proxy is refused now, since BM Osprey cannot speak TLS to it |
+
+Found by reading the code on 31 Dec 2026 and 2 Jan 2027. The first was shown
+with tests that failed before the fix, and all three have tests now. No report of any of it being used has come in.
+People who still have 0.2.0 or 0.3.0 should update. The rest of what was found is
+in `what-can-fail.md`.
 
 ## Crates
 

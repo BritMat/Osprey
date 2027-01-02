@@ -4,7 +4,7 @@ use reqwest::header::{
 use reqwest::StatusCode;
 use serde::Serialize;
 
-use crate::client::ensure_success;
+use crate::client::{ensure_success, Client};
 use crate::detect::{classify, MediaKind};
 use crate::error::Result;
 
@@ -30,12 +30,17 @@ pub struct ProbeInfo {
 /// request is used instead of HEAD because many CDNs answer HEAD badly.
 /// The first bytes also show what the content really is: players often
 /// serve playlists from addresses like `/source` with a generic type.
-pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo> {
-    let first = client.get(url).header(RANGE, "bytes=0-511").send().await?;
+pub async fn probe(client: &Client, url: &str) -> Result<ProbeInfo> {
+    let first = client
+        .get(url)
+        .await
+        .header(RANGE, "bytes=0-511")
+        .send()
+        .await?;
     // Some servers reject range requests outright (416 for empty files,
     // 400/403 on fussy CDNs). Ask again the plain way before giving up.
     let resp = match first.status().as_u16() {
-        400 | 403 | 416 | 501 => ensure_success(client.get(url).send().await?)?,
+        400 | 403 | 416 | 501 => ensure_success(client.get(url).await.send().await?)?,
         _ => ensure_success(first)?,
     };
     let status = resp.status();
@@ -49,6 +54,7 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo> {
     };
 
     let content_type = header(CONTENT_TYPE);
+    let disposition = headers.get(CONTENT_DISPOSITION).map(header_text);
     let (size, accepts_ranges) = if status == StatusCode::PARTIAL_CONTENT {
         let total = header(CONTENT_RANGE).and_then(|cr| total_from_content_range(&cr));
         (total, true)
@@ -68,7 +74,7 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo> {
     }
     drop(resp);
 
-    let filename = header(CONTENT_DISPOSITION)
+    let filename = disposition
         .and_then(|cd| filename_from_disposition(&cd))
         .or_else(|| filename_from_url(&final_url));
 
@@ -109,27 +115,63 @@ fn total_from_content_range(v: &str) -> Option<u64> {
     v.rsplit('/').next()?.trim().parse().ok()
 }
 
+/// The `name=value` parts of a header. A value in quotes may hold `;`.
+fn parameters(v: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut rest = v;
+    while let Some(at) = rest.find([';', '=']) {
+        if rest[at..].starts_with(';') {
+            rest = &rest[at + 1..];
+            continue;
+        }
+        let key = rest[..at].trim().to_ascii_lowercase();
+        rest = rest[at + 1..].trim_start();
+        let mut value = String::new();
+        if let Some(quoted) = rest.strip_prefix('"') {
+            rest = "";
+            let mut letters = quoted.char_indices().peekable();
+            while let Some((i, c)) = letters.next() {
+                match c {
+                    '"' => {
+                        rest = &quoted[i + 1..];
+                        break;
+                    }
+                    // Only these two are escaped. Some servers send a whole
+                    // Windows path here.
+                    '\\' => match letters.next_if(|(_, next)| matches!(next, '"' | '\\')) {
+                        Some((_, next)) => value.push(next),
+                        None => value.push(c),
+                    },
+                    c => value.push(c),
+                }
+            }
+        } else {
+            let end = rest.find(';').unwrap_or(rest.len());
+            value.push_str(rest[..end].trim());
+            rest = &rest[end..];
+        }
+        found.push((key, value));
+    }
+    found
+}
+
 fn filename_from_disposition(v: &str) -> Option<String> {
-    for part in v.split(';') {
-        let part = part.trim();
-        if let Some(rest) = part.strip_prefix("filename*=") {
-            // RFC 5987: UTF-8''name%20here
-            let encoded = rest.split("''").nth(1).unwrap_or(rest);
-            let decoded = crate::percent_decode(encoded.trim_matches('"'));
-            if !decoded.is_empty() {
-                return Some(decoded);
-            }
-        }
+    let parameters = parameters(v);
+    let value = |key: &str| parameters.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    // RFC 5987: UTF-8''name%20here
+    let encoded = value("filename*")
+        .map(|v| crate::percent_decode(v.split("''").nth(1).unwrap_or(v)))
+        .filter(|name| !name.is_empty());
+    encoded.or_else(|| value("filename").filter(|v| !v.is_empty()).cloned())
+}
+
+/// A header as text. Servers write names with other letters into it as they
+/// are, mostly in UTF-8, and old ones in Latin-1.
+fn header_text(v: &reqwest::header::HeaderValue) -> String {
+    match std::str::from_utf8(v.as_bytes()) {
+        Ok(text) => text.to_string(),
+        Err(_) => v.as_bytes().iter().map(|b| char::from(*b)).collect(),
     }
-    for part in v.split(';') {
-        if let Some(rest) = part.trim().strip_prefix("filename=") {
-            let name = rest.trim_matches('"').to_string();
-            if !name.is_empty() {
-                return Some(name);
-            }
-        }
-    }
-    None
 }
 
 pub(crate) fn filename_from_url(url: &str) -> Option<String> {
@@ -188,6 +230,27 @@ mod tests {
             filename_from_disposition("attachment; filename*=UTF-8''caf%C3%A9.mp3").as_deref(),
             Some("café.mp3")
         );
+        for (given, want) in [
+            (r#"attachment; filename="a; b.mp4"; size=5"#, "a; b.mp4"),
+            (
+                r#"attachment; filename="say \"hi\".mp4""#,
+                r#"say "hi".mp4"#,
+            ),
+            (r#"attachment; filename="C:\new\a.mp4""#, r"C:\new\a.mp4"),
+            (r#"attachment; FileName=plain.mp4 ; x=y"#, "plain.mp4"),
+            (r#"attachment; filename="no end.mp4"#, "no end.mp4"),
+        ] {
+            let got = filename_from_disposition(given);
+            assert_eq!(got.as_deref(), Some(want), "{given}");
+        }
+        for (bytes, want) in [
+            ("filename=\"മലയാളം.mp4\"".as_bytes(), "മലയാളം.mp4"),
+            (b"filename=\"caf\xe9.mp4\"", "café.mp4"),
+        ] {
+            let header = reqwest::header::HeaderValue::from_bytes(bytes).unwrap();
+            let got = filename_from_disposition(&header_text(&header));
+            assert_eq!(got.as_deref(), Some(want));
+        }
         assert_eq!(
             filename_from_url("https://x.test/a/b/clip%201.mp4?x=1").as_deref(),
             Some("clip 1.mp4")

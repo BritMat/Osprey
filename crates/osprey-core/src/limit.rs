@@ -15,6 +15,8 @@ pub struct SpeedLimit {
     /// The moment the bytes received so far are "paid off" at the limit.
     /// Every chunk pushes it forward, so debt is never forgotten.
     clock: Mutex<Instant>,
+    /// Tells waiting downloads that the rate is another one now.
+    changed: tokio::sync::Notify,
 }
 
 /// Unused allowance kept after an idle spell, so a short pause does not
@@ -32,12 +34,25 @@ impl SpeedLimit {
         Self {
             bytes_per_sec: AtomicU64::new(bytes_per_sec),
             clock: Mutex::new(Instant::now()),
+            changed: tokio::sync::Notify::new(),
         }
     }
 
     pub fn set(&self, bytes_per_sec: u64) {
         self.bytes_per_sec.store(bytes_per_sec, Ordering::Relaxed);
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        self.changed.notify_waiters();
+    }
+
+    /// How many bytes to take at a time, at most `most`. Small steps at a
+    /// low rate, so no connection waits so long that the server hangs up.
+    pub fn step(&self, most: usize) -> usize {
+        match self.rate() {
+            0 => most,
+            rate => usize::try_from(rate / 16)
+                .unwrap_or(most)
+                .clamp((16 * 1024).min(most), most),
+        }
     }
 
     pub fn rate(&self) -> u64 {
@@ -61,10 +76,14 @@ impl SpeedLimit {
     }
 
     pub async fn take(&self, n: u64) {
-        let d = self.delay_for(n);
-        if !d.is_zero() {
-            // Capped so a rate lowered mid-download never stalls for long.
-            tokio::time::sleep(d.min(Duration::from_secs(10))).await;
+        let changed = self.changed.notified();
+        let wait = self.delay_for(n);
+        if !wait.is_zero() {
+            // The debt was counted at the old rate, so a new one clears it.
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = changed => {}
+            }
         }
     }
 }
@@ -101,6 +120,38 @@ mod tests {
         let first = l.delay_for(800_000);
         let second = l.delay_for(100_000);
         assert!(second > first, "{first:?} then {second:?}");
+    }
+
+    /// Eight connections at 50 KB/s, each with the bytes it takes at once.
+    /// Waits used to be cut off at 10 seconds, so the limit did not hold.
+    #[tokio::test(start_paused = true)]
+    async fn a_low_limit_holds_with_many_connections() {
+        let l = std::sync::Arc::new(SpeedLimit::new(50_000));
+        let step = l.step(512 * 1024) as u64;
+        assert!(step * 8 <= 50_000 * 10, "a wait of {} s", step * 8 / 50_000);
+        // Time stands still in this test, so the debt only grows.
+        let last = (0..80).map(|_| l.delay_for(step)).max().unwrap();
+        let fair = Duration::from_secs_f64(80.0 * step as f64 / 50_000.0);
+        assert!(
+            last + Duration::from_secs(1) > fair,
+            "{last:?}, not {fair:?}"
+        );
+        let start = tokio::time::Instant::now();
+        l.take(1).await;
+        assert!(start.elapsed() >= last, "{:?}", start.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_new_rate_ends_the_wait() {
+        let l = std::sync::Arc::new(SpeedLimit::new(1000));
+        let waiting = tokio::spawn({
+            let l = l.clone();
+            async move { l.take(1_000_000).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        l.set(0);
+        let done = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+        done.expect("still waiting").unwrap();
     }
 
     #[tokio::test]

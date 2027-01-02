@@ -21,9 +21,11 @@ mod capture_win;
 mod dlstore;
 mod downloads;
 mod extensions;
+mod instance;
 #[cfg(target_os = "linux")]
 mod linux_layout;
 mod media;
+mod openwith;
 mod partmap;
 mod player;
 mod prefs;
@@ -32,6 +34,7 @@ mod probe;
 mod scripts;
 mod search;
 mod settings;
+mod sleep;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -122,8 +125,9 @@ struct AppState {
     engine_start: prefs::EngineStart,
     tor_addr: Mutex<Option<String>>,
     shortcut_times: Mutex<Vec<Instant>>,
-    /// The last session saved, to write only when it changes.
+    /// The open tabs as they were last saved, and as they are now.
     saved_session: Mutex<String>,
+    session_now: Mutex<String>,
     /// yt-dlp and Deno: the answer, progress and the loop's wake up.
     tools: media::ToolsState,
 }
@@ -362,14 +366,26 @@ fn save_session(app: &AppHandle, view: &TabsView) {
     let Ok(text) = serde_json::to_string(&session) else {
         return;
     };
-    let mut last = st.saved_session.lock().expect("session");
-    if *last == text {
-        return;
+    let changed =
+        std::mem::replace(&mut *st.session_now.lock().expect("session"), text.clone()) != text;
+    if changed {
+        // Often called on the window thread, which must not wait for a disk.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || write_session(&app));
     }
-    let path = session_path(app);
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-        *last = text;
+}
+
+/// Writes the newest session when it is not on the disk yet. Two calls at
+/// once take turns, and the last one always writes the newest.
+fn write_session(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let mut saved = st.saved_session.lock().expect("session");
+    let now = st.session_now.lock().expect("session").clone();
+    if *saved != now
+        && !now.is_empty()
+        && osprey_core::disk::write_whole(&session_path(app), now.as_bytes()).is_ok()
+    {
+        *saved = now;
     }
 }
 
@@ -1123,6 +1139,14 @@ struct Snapshot {
 /// When the process started, for `OSPREY_TIMING`.
 static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+/// The web addresses given on the command line.
+fn start_addresses() -> Vec<String> {
+    std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .collect()
+}
+
 #[tauri::command]
 async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
     // scripts/measure.py reads this line to time the start up.
@@ -1146,10 +1170,7 @@ async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
             probe::schedule(&app);
         } else {
             // Web addresses given on the command line each open in a tab.
-            let starts: Vec<String> = std::env::args()
-                .skip(1)
-                .filter(|a| !a.starts_with('-'))
-                .collect();
+            let starts = start_addresses();
             let restored = starts.is_empty() && restore_session(&app);
             if !restored {
                 if starts.is_empty() {
@@ -1161,6 +1182,7 @@ async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
             }
         }
     }
+    instance::ready();
     let net = net_view(&app).await;
     let st = app.state::<AppState>();
     let panel_open = *st.panel_open.lock().expect("panel");
@@ -1511,6 +1533,13 @@ fn download_item(
     ))
 }
 
+/// True for a private tab. A tab that is gone counts as one, so nothing of
+/// the normal profile is used for it.
+fn tab_is_private(st: &AppState, tab: u32) -> bool {
+    let tabs = st.tabs.lock().expect("tabs");
+    tabs.map.get(&tab).is_none_or(|t| t.private)
+}
+
 /// True when this tab, or the whole browser, is private.
 fn is_private(st: &AppState, tab: Option<u32>) -> bool {
     let always = st.settings.lock().expect("settings").always_private;
@@ -1687,6 +1716,7 @@ async fn media_preview(
         .find(|m| m.url == url)
         .ok_or("that media is no longer listed")?;
     let target = item.target(format.as_deref())?;
+    let private = tab_is_private(&st, tab);
     let identity = st
         .identity
         .lock()
@@ -1700,7 +1730,7 @@ async fn media_preview(
         page: item.page.clone(),
         identity,
         tab_label: Some(label_of(tab)),
-        private: false,
+        private,
         title: None,
         max_height: None,
         sent: target.sent,
@@ -1710,8 +1740,8 @@ async fn media_preview(
         track: None,
         ext: None,
     };
-    let cookies = player::cookies_for(&app, &req).await;
-    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = Some(player::cookies(&app, &req));
+    let opts = player::player_request(&req, cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     // DASH plays through HLS playlists made from its manifest.
     if target.kind == MediaKind::Dash {
@@ -1760,13 +1790,7 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         .media
         .thumb_page(tab, &url)
         .ok_or("not a picture of this page")?;
-    let private = st
-        .tabs
-        .lock()
-        .expect("tabs")
-        .map
-        .get(&tab)
-        .is_some_and(|t| t.private);
+    let private = tab_is_private(&st, tab);
     let identity = st
         .identity
         .lock()
@@ -1790,8 +1814,8 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         track: None,
         ext: None,
     };
-    let cookies = player::cookies_for(&app, &req).await;
-    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = Some(player::cookies(&app, &req));
+    let opts = player::player_request(&req, cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     Ok(st.preview.open_image(client, &url))
 }
@@ -1870,7 +1894,7 @@ async fn download_open(app: AppHandle, id: u32) -> Res<()> {
         .downloads
         .path_of(id)
         .ok_or("not finished yet")?;
-    open_with_system(&path, false)
+    openwith::open(path.as_ref())
 }
 
 /// Shows a finished download in its folder, selected.
@@ -1881,44 +1905,7 @@ async fn download_show(app: AppHandle, id: u32) -> Res<()> {
         .downloads
         .path_of(id)
         .ok_or("not finished yet")?;
-    open_with_system(&path, true)
-}
-
-/// The path comes from BM Osprey's own download list, never from a page.
-/// It is passed as one argument, never through a shell.
-fn open_with_system(path: &str, select: bool) -> Res<()> {
-    if !std::path::Path::new(path).exists() {
-        return Err("the file is no longer there".into());
-    }
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("explorer");
-        if select {
-            c.arg(format!("/select,{path}"));
-        } else {
-            c.arg(path);
-        }
-        c
-    } else if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        if select {
-            c.arg("-R");
-        }
-        c.arg(path);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        let target = if select {
-            std::path::Path::new(path)
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        } else {
-            path.to_string()
-        };
-        c.arg(target);
-        c
-    };
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    openwith::show(path.as_ref())
 }
 
 #[tauri::command]
@@ -1930,22 +1917,43 @@ async fn download_open_folder(app: AppHandle) -> Res<()> {
         .expect("settings")
         .downloads_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let opener = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(opener)
-        .arg(&dir)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    openwith::open(&dir)
 }
 
+/// Clears cookies and site data. The normal profile is cleared through any
+/// tab that uses it, so one is opened when all of them are asleep or only
+/// private ones are left. Otherwise it would look cleared and not be.
 #[tauri::command]
 async fn clear_browsing_data(app: AppHandle) -> Res<()> {
+    let before = app.state::<AppState>().tabs.lock().expect("tabs").active;
+    let helper = if any_normal_tab(&app).is_none() {
+        if app
+            .state::<AppState>()
+            .settings
+            .lock()
+            .expect("settings")
+            .always_private
+        {
+            return Err("Only private tabs are open, and those forget everything when they close. Turn off Private mode to clear the normal profile.".into());
+        }
+        Some(create_tab(&app, None, false)?)
+    } else {
+        None
+    };
+    let done = clear_open_profiles(&app);
+    if let Some(id) = helper {
+        // The engine clears in the background. It may stop if the last tab
+        // of the profile closes under it.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        close_tab(&app, id);
+        if let Some(before) = before {
+            activate(&app, before);
+        }
+    }
+    done
+}
+
+fn clear_open_profiles(app: &AppHandle) -> Res<()> {
     let ids: Vec<u32> = app
         .state::<AppState>()
         .tabs
@@ -1954,7 +1962,7 @@ async fn clear_browsing_data(app: AppHandle) -> Res<()> {
         .order
         .clone();
     for id in ids {
-        if let Some(wv) = tab_webview(&app, id) {
+        if let Some(wv) = tab_webview(app, id) {
             wv.clear_all_browsing_data().map_err(|e| e.to_string())?;
         }
     }
@@ -1984,13 +1992,14 @@ fn shortcut(app: &AppHandle, id: u32, action: &str) -> Res<()> {
         }
         times.push(Instant::now());
     }
-    let private = st
-        .tabs
-        .lock()
-        .expect("tabs")
-        .map
-        .get(&id)
-        .is_some_and(|t| t.private);
+    let private = {
+        let tabs = st.tabs.lock().expect("tabs");
+        // Keys go to the tab on screen. Another one is making this up.
+        if tabs.active != Some(id) {
+            return Ok(());
+        }
+        tabs.map.get(&id).is_some_and(|t| t.private)
+    };
     match action {
         "new_tab" => {
             create_tab(app, None, private)?;
@@ -2094,49 +2103,6 @@ fn error_page(message: &str) -> String {
 // Background work
 // ---------------------------------------------------------------------
 
-/// Puts background tabs to sleep after a while: their web view is closed
-/// and only the address is kept. Private tabs never sleep.
-fn spawn_sleeper(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(60));
-        loop {
-            tick.tick().await;
-            let st = app.state::<AppState>();
-            let minutes = st.settings.lock().expect("settings").sleep_after_minutes;
-            if minutes == 0 {
-                continue;
-            }
-            let limit = Duration::from_secs(minutes * 60);
-            let sleepy: Vec<u32> = {
-                let mut tabs = st.tabs.lock().expect("tabs");
-                let active = tabs.active;
-                tabs.map
-                    .values_mut()
-                    .filter(|t| {
-                        Some(t.id) != active
-                            && !t.private
-                            && !t.sleeping
-                            && t.last_active.elapsed() > limit
-                    })
-                    .map(|t| {
-                        t.sleeping = true;
-                        t.id
-                    })
-                    .collect()
-            };
-            if sleepy.is_empty() {
-                continue;
-            }
-            for id in &sleepy {
-                if let Some(wv) = tab_webview(&app, *id) {
-                    let _ = wv.close();
-                }
-            }
-            emit_tabs(&app);
-        }
-    });
-}
-
 /// Sends network status to the UI when it changes, checking every five
 /// seconds. The checks are local port probes, so they cost next to nothing.
 fn spawn_net_watch(app: AppHandle) {
@@ -2228,6 +2194,22 @@ fn main() {
     }
     let home = osprey_core::filter::home_dir();
     install_crash_log(home.clone());
+    // A test run of a page touches no list, and may run next to the browser.
+    let mut instance = None;
+    if !probe::active() {
+        match instance::start(&home, &start_addresses()) {
+            instance::Start::First(i) => instance = i,
+            instance::Start::Another { answered } => {
+                if !answered {
+                    eprintln!(
+                        "BM Osprey is already running but does not answer. Close it first, \
+                         in the task manager if it has no window."
+                    );
+                }
+                std::process::exit(i32::from(!answered));
+            }
+        }
+    }
 
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("ospreytext", |ctx, request, responder| {
@@ -2256,10 +2238,7 @@ fn main() {
             }
             let builtin = Arc::new(Filters::builtin());
             let tor = tauri::async_runtime::block_on(osprey_core::privacy::find_tor(None)).ok();
-            let upstream = settings
-                .net
-                .upstream(tor.as_deref())
-                .unwrap_or_else(|_| gateway::Upstream::default());
+            let upstream = settings.net.start(tor.as_deref());
             let gw = tauri::async_runtime::block_on(Gateway::start(
                 upstream,
                 settings.block_ads.then(|| builtin.clone()),
@@ -2295,6 +2274,7 @@ fn main() {
                 tor_addr: Mutex::new(tor),
                 shortcut_times: Mutex::new(Vec::new()),
                 saved_session: Mutex::new(String::new()),
+                session_now: Mutex::new(String::new()),
                 tools: media::ToolsState::default(),
             });
 
@@ -2340,8 +2320,13 @@ fn main() {
                 }
             });
 
-            spawn_sleeper(app.handle().clone());
+            sleep::spawn(app.handle().clone());
             spawn_net_watch(app.handle().clone());
+            if let Some(mut instance) = instance.take() {
+                instance.serve(app.handle().clone());
+                // The lock lives as long as the program.
+                app.manage(instance);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2406,6 +2391,7 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 app.state::<AppState>().downloads.save();
+                write_session(app);
             }
         });
 }
@@ -2413,6 +2399,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_version_number_is_the_same() {
+        let version = env!("CARGO_PKG_VERSION");
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["version"], version);
+        let notes = include_str!("../../../CHANGELOG.md");
+        let heading = format!("## v{version}");
+        assert!(
+            notes.lines().any(|l| l == heading),
+            "CHANGELOG.md has no {heading:?}, which the release notes are made from"
+        );
+    }
 
     #[test]
     fn address_bar_input() {

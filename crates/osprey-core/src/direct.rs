@@ -1,22 +1,25 @@
 //! Plain file downloads. When the server supports range requests the file
 //! is split into parts that download in parallel over several connections
-//! (the IDM / 1DM trick). Progress is saved to `<file>.osprey.json`, with
-//! what the server says about the file, so an interrupted download picks up
-//! where it stopped, and only when it is still the same file.
+//! (the IDM / 1DM trick). A connection that is done takes over half of what
+//! the slowest one has left, so they all finish at about the same time.
+//! Progress is saved to `<file>.osprey.json`, with what the server says
+//! about the file, so an interrupted download picks up where it stopped,
+//! and only when it is still the same file.
 
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use reqwest::header::RANGE;
+use reqwest::header::{ETAG, LAST_MODIFIED, RANGE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tokio::fs::{self, OpenOptions};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
-use crate::client::{ensure_success, Clients};
+use crate::client::{content_range, ensure_success, Client, Clients};
+use crate::disk;
 use crate::error::{Error, Result};
 use crate::names::Leftover;
 use crate::probe::ProbeInfo;
@@ -55,10 +58,14 @@ struct Part {
 
 impl Part {
     fn len(&self) -> u64 {
-        self.end - self.start + 1
+        // In this order, for a part that was taken over whole.
+        (self.end + 1).saturating_sub(self.start)
+    }
+    fn left(&self) -> u64 {
+        self.len().saturating_sub(self.done)
     }
     fn is_complete(&self) -> bool {
-        self.done >= self.len()
+        self.left() == 0
     }
 }
 
@@ -103,21 +110,26 @@ impl State {
         if Some(self.size) != info.size {
             return false;
         }
-        let same = |a: &Option<String>, b: &Option<String>| Some(a.as_ref()? == b.as_ref()?);
-        let marks = [
-            same(&self.etag, &info.etag),
-            same(&self.modified, &info.modified),
-        ];
-        // One match is enough: the copies of a file on a big site's servers
-        // can have marks of their own but share the date, or the reverse.
-        let agrees = marks.contains(&Some(true));
-        let told = marks.iter().any(Option::is_some);
+        let same = self.same_marks(info.etag.as_deref(), info.modified.as_deref());
         if self.url == info.final_url {
-            agrees || !told
+            same != Some(false)
         } else {
             // A fresh link to the same file.
-            agrees && path_of(&self.url) == path_of(&info.final_url)
+            same == Some(true) && path_of(&self.url) == path_of(&info.final_url)
         }
+    }
+
+    /// Whether the server's marks for the file are the ones noted here.
+    /// None when there is nothing to compare. One match is enough: the
+    /// copies of a file on a big site's servers can have marks of their own
+    /// but share the date, or the reverse.
+    fn same_marks(&self, etag: Option<&str>, modified: Option<&str>) -> Option<bool> {
+        let same = |a: &Option<String>, b: Option<&str>| Some(a.as_deref()? == b?);
+        let marks = [same(&self.etag, etag), same(&self.modified, modified)];
+        marks
+            .iter()
+            .any(Option::is_some)
+            .then(|| marks.contains(&Some(true)))
     }
 
     fn same_download(&self, info: &ProbeInfo) -> bool {
@@ -179,6 +191,9 @@ fn plan_parts(size: u64, connections: usize) -> Vec<Part> {
     parts
 }
 
+/// How often a download starts again because the file changed under it.
+const STARTS: u32 = 3;
+
 /// Downloads `info.final_url` into `dest`. The data goes to `dest.part`
 /// first and is renamed once complete.
 pub async fn download(
@@ -193,34 +208,41 @@ pub async fn download(
     let state_path = with_suffix(dest, ".osprey.json");
     crate::adopt_old_name(&with_suffix(dest, ".bmf.json"), &state_path);
 
-    let in_parts = match (info.accepts_ranges, info.size) {
-        (true, Some(size)) => {
-            let clients = &clients;
-            match segmented(
-                clients,
-                info,
-                size,
-                &part_path,
-                &state_path,
-                opts,
-                progress.clone(),
-            )
-            .await
-            {
-                // Rare: it did parts when asked first. Whole, then.
-                Err(Error::NoParts) => false,
-                other => {
-                    other?;
-                    true
-                }
+    let mut info = info.clone();
+    let mut starts = 1;
+    let in_parts = loop {
+        let (true, Some(size)) = (info.accepts_ranges, info.size) else {
+            break false;
+        };
+        let done = segmented(
+            &clients,
+            &info,
+            size,
+            &part_path,
+            &state_path,
+            opts,
+            progress.clone(),
+        )
+        .await;
+        match done {
+            Ok(()) => break true,
+            // Rare: it did parts when asked first. Whole, then.
+            Err(Error::NoParts) => break false,
+            Err(Error::Changed) if starts < STARTS => {
+                starts += 1;
+                progress(Progress::Status(
+                    "the file changed on the server, starting again".into(),
+                ));
+                let _ = fs::remove_file(&state_path).await;
+                info = crate::probe(clients.first(), &info.url).await?;
             }
+            Err(e) => return Err(e),
         }
-        _ => false,
     };
     if !in_parts {
         whole(
             clients.first(),
-            info,
+            &info,
             &part_path,
             progress,
             opts.limit.as_deref(),
@@ -248,11 +270,97 @@ async fn load_state(state_path: &Path, part_path: &Path, info: &ProbeInfo) -> Op
     Some(state)
 }
 
-async fn save_state(state_path: &Path, state: &State) -> Result<()> {
-    let tmp = with_suffix(state_path, ".tmp");
-    fs::write(&tmp, serde_json::to_vec(state)?).await?;
-    fs::rename(&tmp, state_path).await?;
+/// Notes what has arrived. The bytes go to the disk first: after a power
+/// cut the notes must never speak of bytes that are not there, or the
+/// finished file would have holes nobody sees.
+async fn save_state(state_path: &Path, part_path: &Path, state: &State) -> Result<()> {
+    disk::settle(part_path).await?;
+    disk::write_whole_async(state_path, serde_json::to_vec(state)?).await?;
     Ok(())
+}
+
+/// This much new data gives a part its retries back.
+const PROGRESS: u64 = 256 * 1024;
+/// A part is only shared when its connection had this long to show its
+/// speed, and would still need this long for the rest. A new request costs
+/// a moment too.
+const WORTH_SHARING: f64 = 2.0;
+/// A rest smaller than this is not cut in half but taken over whole.
+const TAKE_ALL: u64 = 64 * 1024;
+/// How often a connection with nothing to do looks again.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+
+/// What the connections of one download share.
+struct Shared {
+    state: State,
+    /// For each part, by number: since when a connection works on it, and
+    /// how much of it was there then.
+    busy: Vec<Option<(Instant, u64)>>,
+}
+
+/// What a connection should do now.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Part(usize),
+    /// Nothing to take, but another connection may still get slow or fail.
+    Wait,
+    Done,
+}
+
+impl Shared {
+    /// The next part for a connection with nothing to do: one nobody works
+    /// on, or else half of what the slowest one has left. The connection
+    /// that had it stops at the new end.
+    fn next(&mut self, now: Instant) -> Next {
+        let parts = &mut self.state.parts;
+        if parts.iter().all(Part::is_complete) {
+            return Next::Done;
+        }
+        let free = (0..parts.len()).find(|&i| self.busy[i].is_none() && !parts[i].is_complete());
+        if let Some(i) = free {
+            self.busy[i] = Some((now, parts[i].done));
+            return Next::Part(i);
+        }
+        // Seconds the connection on a part still needs for it.
+        let needs = |i: usize| {
+            let (since, had) = self.busy[i].filter(|_| !parts[i].is_complete())?;
+            let took = now.saturating_duration_since(since).as_secs_f64();
+            let speed = parts[i].done.saturating_sub(had) as f64 / took;
+            let secs = parts[i].left() as f64 / speed;
+            (took >= WORTH_SHARING && secs > WORTH_SHARING).then_some((secs, i))
+        };
+        let slowest = (0..parts.len())
+            .filter_map(needs)
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, i)) = slowest else {
+            return Next::Wait;
+        };
+        let (left, end) = (parts[i].left(), parts[i].end);
+        // All but the first byte of the file, as no part can end before it.
+        let take = if left <= TAKE_ALL {
+            left.min(end)
+        } else {
+            left / 2
+        };
+        if take == 0 {
+            return Next::Wait;
+        }
+        let start = end + 1 - take;
+        parts[i].end = start - 1;
+        parts.push(Part {
+            start,
+            end,
+            done: 0,
+        });
+        self.busy.push(Some((now, 0)));
+        Next::Part(parts.len() - 1)
+    }
+}
+
+type SharedState = Arc<Mutex<Shared>>;
+
+fn lock(shared: &SharedState) -> std::sync::MutexGuard<'_, Shared> {
+    shared.lock().expect("parts")
 }
 
 /// Stops a download's own tasks when the download is dropped, which is how
@@ -277,7 +385,11 @@ async fn segmented(
     opts: &DirectOptions,
     progress: ProgressFn,
 ) -> Result<()> {
-    let url = info.final_url.as_str();
+    let connections = if size >= opts.min_split_size {
+        opts.connections.max(1)
+    } else {
+        1
+    };
     let state = match load_state(state_path, part_path, info).await {
         Some(s) => {
             progress(Progress::Status("resuming earlier download".into()));
@@ -286,18 +398,12 @@ async fn segmented(
         None => {
             let file = fs::File::create(part_path).await?;
             file.set_len(size).await?;
-            let connections = if size >= opts.min_split_size {
-                opts.connections
-            } else {
-                1
-            };
             let s = State::new(info, size, plan_parts(size, connections));
-            save_state(state_path, &s).await?;
+            save_state(state_path, part_path, &s).await?;
             s
         }
     };
 
-    let connections = state.parts.iter().filter(|p| !p.is_complete()).count();
     progress(Progress::Start {
         label: match connections {
             1 => "download (1 connection)".into(),
@@ -313,118 +419,168 @@ async fn segmented(
         });
     }
 
-    let state = Arc::new(Mutex::new(state));
+    let shared: SharedState = Arc::new(Mutex::new(Shared {
+        busy: vec![None; state.parts.len()],
+        state,
+    }));
 
-    // Writes the state file once a second so a crash loses at most a
-    // second of progress. It is stopped with a message, not aborted, so a
-    // save it has started always ends before the last one below. An
-    // aborted save could still rename its file afterwards, and take the
-    // last save's file away from under it.
+    // Writes the notes once a second so a crash loses at most a second of
+    // progress. It is stopped with a message, not aborted, so a save it
+    // has started always ends before the last one below. An aborted save
+    // could still rename its file afterwards, and take the last save's
+    // file away from under it.
     let (stop_saver, mut saver_stopped) = tokio::sync::oneshot::channel::<()>();
     let saver = {
-        let state = state.clone();
-        let state_path = state_path.to_path_buf();
+        let shared = shared.clone();
+        let (state_path, part_path) = (state_path.to_path_buf(), part_path.to_path_buf());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut noted: Vec<Part> = Vec::new();
             loop {
                 tokio::select! {
                     _ = tick.tick() => {}
                     _ = &mut saver_stopped => break,
                 }
-                let snapshot = state.lock().expect("state lock").clone();
-                let _ = save_state(&state_path, &snapshot).await;
+                let now = lock(&shared).state.clone();
+                if now.parts != noted && save_state(&state_path, &part_path, &now).await.is_ok() {
+                    noted = now.parts;
+                }
             }
         })
     };
     let mut own_tasks = TaskGuard(vec![saver.abort_handle()]);
 
-    let count = state.lock().expect("state lock").parts.len();
-    let mut tasks = Vec::new();
-    for idx in 0..count {
-        if state.lock().expect("state lock").parts[idx].is_complete() {
-            continue;
-        }
-        let task = tokio::spawn(fetch_part(
-            clients.pick(idx).clone(),
-            url.to_string(),
+    let mut workers = futures::stream::FuturesUnordered::new();
+    for i in 0..connections {
+        let worker = tokio::spawn(work(
+            clients.pick(i).clone(),
+            info.final_url.clone(),
             part_path.to_path_buf(),
-            idx,
-            state.clone(),
+            shared.clone(),
             opts.retries,
             progress.clone(),
             opts.limit.clone(),
         ));
-        own_tasks.0.push(task.abort_handle());
-        tasks.push(task);
+        own_tasks.0.push(worker.abort_handle());
+        workers.push(worker);
     }
 
     let mut first_error = None;
-    for t in tasks {
-        let outcome = match t.await {
-            Ok(r) => r,
-            Err(e) => Err(Error::Unsupported(format!("download task crashed: {e}"))),
+    while let Some(outcome) = workers.next().await {
+        let error = match outcome {
+            // Everything is there. A connection that was slow or stuck may
+            // still be waiting for bytes that others fetched for it.
+            Ok(Ok(())) => {
+                for w in workers.iter() {
+                    w.abort();
+                }
+                continue;
+            }
+            Ok(Err(e)) => e,
+            Err(e) if e.is_cancelled() => continue,
+            Err(e) => Error::Unsupported(format!("download task crashed: {e}")),
         };
-        if let Err(e) = outcome {
-            first_error.get_or_insert(e);
+        // What the others fetch now would be thrown away.
+        if matches!(error, Error::NoParts | Error::Changed) {
+            for w in workers.iter() {
+                w.abort();
+            }
+            first_error = Some(error);
+        } else {
+            first_error.get_or_insert(error);
         }
     }
 
     let _ = stop_saver.send(());
     let _ = saver.await;
     drop(own_tasks);
-    let snapshot = state.lock().expect("state lock").clone();
-    save_state(state_path, &snapshot).await?;
-    if let Some(e) = first_error {
+    let end = lock(&shared).state.clone();
+    save_state(state_path, part_path, &end).await?;
+    // A part one connection could not get may have worked on another.
+    if let Some(e) = first_error.filter(|_| !end.parts.iter().all(Part::is_complete)) {
         return Err(e);
     }
     progress(Progress::Finish);
     Ok(())
 }
 
+/// One connection: fetches part after part until everything is there.
 #[allow(clippy::too_many_arguments)]
-async fn fetch_part(
-    client: reqwest::Client,
+async fn work(
+    client: Client,
     url: String,
     part_path: PathBuf,
-    idx: usize,
-    state: Arc<Mutex<State>>,
+    shared: SharedState,
     retries: u32,
     progress: ProgressFn,
     limit: Option<Arc<crate::limit::SpeedLimit>>,
 ) -> Result<()> {
-    let mut attempt = 0;
     loop {
-        let (start, end, done) = {
-            let s = state.lock().expect("state lock");
-            let p = &s.parts[idx];
-            (p.start, p.end, p.done)
+        let next = lock(&shared).next(Instant::now());
+        let idx = match next {
+            Next::Part(idx) => idx,
+            Next::Wait => {
+                tokio::time::sleep(LOOK_AGAIN).await;
+                continue;
+            }
+            Next::Done => return Ok(()),
         };
-        if start + done > end {
-            return Ok(());
-        }
-        let from = start + done;
-
-        match fetch_range(
+        let done = fetch_part(
             &client,
             &url,
             &part_path,
             idx,
-            from,
-            end,
-            &state,
+            &shared,
+            retries,
             &progress,
             limit.as_deref(),
         )
-        .await
-        {
-            Ok(()) => {
-                let complete = state.lock().expect("state lock").parts[idx].is_complete();
-                if complete {
-                    return Ok(());
-                }
-                // The server closed early. Treat it like any other failure.
+        .await;
+        lock(&shared).busy[idx] = None;
+        done?;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_part(
+    client: &Client,
+    url: &str,
+    part_path: &Path,
+    idx: usize,
+    shared: &SharedState,
+    retries: u32,
+    progress: &ProgressFn,
+    limit: Option<&crate::limit::SpeedLimit>,
+) -> Result<()> {
+    let done = || lock(shared).state.parts[idx].done;
+    let mut attempt = 0;
+    loop {
+        let before = done();
+        let result = fetch_range(client, url, part_path, idx, shared, progress, limit).await;
+        if lock(shared).state.parts[idx].is_complete() {
+            return Ok(());
+        }
+        if done() - before >= PROGRESS {
+            attempt = 0;
+        }
+        match result {
+            // The server closed early. Treat it like any other failure.
+            Ok(()) if attempt >= retries => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "the server keeps closing the connection early",
+                )
+                .into())
             }
-            Err(e @ Error::NoParts) => return Err(e),
+            Ok(()) => {}
+            Err(e @ (Error::NoParts | Error::Changed)) => return Err(e),
+            // A refusal does not get better by asking again.
+            Err(Error::Status { status, url })
+                if (400..500).contains(&status) && !matches!(status, 408 | 429) =>
+            {
+                return Err(Error::Status { status, url })
+            }
             Err(e) if attempt >= retries => return Err(e),
             Err(_) => {}
         }
@@ -433,46 +589,60 @@ async fn fetch_part(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn fetch_range(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     part_path: &Path,
     idx: usize,
-    from: u64,
-    end: u64,
-    state: &Arc<Mutex<State>>,
+    shared: &SharedState,
     progress: &ProgressFn,
     limit: Option<&crate::limit::SpeedLimit>,
 ) -> Result<()> {
-    let resp = ensure_success(
-        client
-            .get(url)
-            .header(RANGE, format!("bytes={from}-{end}"))
-            .send()
-            .await?,
-    )?;
+    let (from, end) = {
+        let p = &lock(shared).state.parts[idx];
+        (p.start + p.done, p.end)
+    };
+    let request = client.get(url).await;
+    let resp = request
+        .header(RANGE, format!("bytes={from}-{end}"))
+        .send()
+        .await?;
+    let resp = ensure_success(resp)?;
     if resp.status() != StatusCode::PARTIAL_CONTENT {
         return Err(Error::NoParts);
+    }
+    if let Some((start, size)) = content_range(&resp) {
+        // Another place in the file than asked for.
+        if start != from {
+            return Err(Error::NoParts);
+        }
+        if size.is_some_and(|s| s != lock(shared).state.size) {
+            return Err(Error::Changed);
+        }
+    }
+    let mark = |name| resp.headers().get(name).and_then(|v| v.to_str().ok());
+    let etag = mark(ETAG).filter(|e| !e.starts_with("W/"));
+    if lock(shared).state.same_marks(etag, mark(LAST_MODIFIED)) == Some(false) {
+        return Err(Error::Changed);
     }
 
     let mut file = OpenOptions::new().write(true).open(part_path).await?;
     file.seek(SeekFrom::Start(from)).await?;
 
-    let wanted = end - from + 1;
-    let mut written: u64 = 0;
     let mut buf: Vec<u8> = Vec::with_capacity(WRITE_BUFFER);
     let mut stream = resp.bytes_stream();
     let mut stream_error = None;
-
-    while written + (buf.len() as u64) < wanted {
+    // The end moves closer when another connection takes half of the rest.
+    let wanted = |buffered: usize| {
+        let left = lock(shared).state.parts[idx].left();
+        left.saturating_sub(buffered as u64)
+    };
+    while wanted(buf.len()) > 0 {
         match stream.next().await {
             Some(Ok(chunk)) => {
-                let room = (wanted - written - buf.len() as u64) as usize;
-                buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
-                if buf.len() >= WRITE_BUFFER {
-                    let n = buf.len() as u64;
-                    flush(&mut file, &mut buf, &mut written, idx, state, progress).await?;
+                buf.extend_from_slice(&chunk);
+                if buf.len() >= limit.map_or(WRITE_BUFFER, |l| l.step(WRITE_BUFFER)) {
+                    let n = flush(&mut file, &mut buf, idx, shared, progress).await?;
                     if let Some(l) = limit {
                         l.take(n).await;
                     }
@@ -486,7 +656,7 @@ async fn fetch_range(
         }
     }
     // Keep whatever arrived before an error. It is valid data.
-    flush(&mut file, &mut buf, &mut written, idx, state, progress).await?;
+    flush(&mut file, &mut buf, idx, shared, progress).await?;
 
     match stream_error {
         Some(e) => Err(e.into()),
@@ -494,43 +664,45 @@ async fn fetch_range(
     }
 }
 
+/// Writes what was buffered, without going past the end of the part, and
+/// counts it. Returns how many bytes that was.
 async fn flush(
     file: &mut fs::File,
     buf: &mut Vec<u8>,
-    written: &mut u64,
     idx: usize,
-    state: &Arc<Mutex<State>>,
+    shared: &SharedState,
     progress: &ProgressFn,
-) -> Result<()> {
+) -> Result<u64> {
+    let left = lock(shared).state.parts[idx].left();
+    buf.truncate(usize::try_from(left).unwrap_or(usize::MAX));
     if buf.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     file.write_all(buf).await?;
     file.flush().await?;
-    let n = buf.len() as u64;
-    *written += n;
-    let at = {
-        let part = &mut state.lock().expect("state lock").parts[idx];
+    let (at, n) = {
+        let part = &mut lock(shared).state.parts[idx];
         let at = part.start + part.done;
+        let n = (buf.len() as u64).min(part.left());
         part.done += n;
-        at
+        (at, n)
     };
-    progress(Progress::Advance { at, n });
     buf.clear();
-    Ok(())
+    progress(Progress::Advance { at, n });
+    Ok(n)
 }
 
 /// The whole file over one connection, for a server that does not send
 /// parts or does not say how big the file is. There is no way to ask such a
 /// server for the rest of a file, so this always starts at the beginning.
 async fn whole(
-    client: &reqwest::Client,
+    client: &Client,
     info: &ProbeInfo,
     part_path: &Path,
     progress: ProgressFn,
     limit: Option<&crate::limit::SpeedLimit>,
 ) -> Result<()> {
-    let resp = ensure_success(client.get(&info.final_url).send().await?)?;
+    let resp = ensure_success(client.get(&info.final_url).await.send().await?)?;
     let mut file = fs::File::create(part_path).await?;
     progress(Progress::Start {
         label: "download".into(),
@@ -551,6 +723,7 @@ async fn whole(
         }
     }
     file.flush().await?;
+    file.sync_data().await?;
     if info.size.is_some_and(|size| at < size) {
         // Closed early without an error. Half a file must not pass as whole.
         return Err(std::io::Error::new(
@@ -651,6 +824,67 @@ mod tests {
             ),
         ] {
             assert_eq!(state.same_file(&now), same, "{why}");
+        }
+    }
+
+    /// Connections of very different speeds that take over from each other
+    /// still fetch every byte exactly once, and end together.
+    #[test]
+    fn sharing_the_rest_leaves_no_gap_and_no_overlap() {
+        let start = Instant::now();
+        for speeds in [
+            vec![9],
+            vec![100, 1],
+            vec![3, 50, 50, 50],
+            vec![1, 2, 40, 0],
+            vec![0, 20],
+        ] {
+            // The first byte stays with the first connection. In real life
+            // its request times out and is sent again.
+            let stuck = u64::from(speeds[0] == 0);
+            let size = 40_000_003;
+            let state = State::new(
+                &info("https://cdn.test/f", size, None, None),
+                size,
+                plan_parts(size, speeds.len()),
+            );
+            let mut s = Shared {
+                busy: vec![None; state.parts.len()],
+                state,
+            };
+            let mut at: Vec<Option<usize>> = vec![None; speeds.len()];
+            let mut done = vec![false; speeds.len()];
+            let mut ticks = 0;
+            while s.state.parts.iter().map(Part::left).sum::<u64>() > stuck {
+                ticks += 1;
+                let now = start + Duration::from_millis(100 * ticks);
+                for (w, speed) in speeds.iter().enumerate() {
+                    if at[w].is_none() && !done[w] {
+                        match s.next(now) {
+                            Next::Part(i) => at[w] = Some(i),
+                            Next::Wait => {}
+                            Next::Done => done[w] = true,
+                        }
+                    }
+                    if let Some(i) = at[w].filter(|_| *speed > 0) {
+                        // Thousands of bytes per tick of 0.1 s.
+                        let part = &mut s.state.parts[i];
+                        part.done += (speed * 1000).min(part.left());
+                        if part.is_complete() {
+                            s.busy[i] = None;
+                            at[w] = None;
+                        }
+                    }
+                }
+            }
+            let mut parts = s.state.parts.clone();
+            parts.sort_by_key(|p| p.start);
+            assert_eq!((parts[0].start, parts[parts.len() - 1].end), (0, size - 1));
+            assert!(parts.windows(2).all(|w| w[0].end + 1 == w[1].start));
+            // Close to what all of them together could do at best, also
+            // with one that gets nothing at all.
+            let best = size / (1000 * speeds.iter().sum::<u64>());
+            assert!(ticks < best + 100, "{speeds:?}: {ticks} ticks, best {best}");
         }
     }
 

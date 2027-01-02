@@ -17,7 +17,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::client::ensure_success;
+use crate::client::{ensure_success, Client};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -407,7 +407,7 @@ impl Store {
     /// Nothing is saved unless every file arrived.
     pub async fn install(
         &self,
-        client: &reqwest::Client,
+        client: &Client,
         source: &str,
         source_url: Option<String>,
     ) -> Result<Installed> {
@@ -430,9 +430,8 @@ impl Store {
                 continue;
             }
             let address = url.split('#').next().unwrap_or(url);
-            let text = ensure_success(client.get(address).send().await?)?
-                .text()
-                .await?;
+            let resp = ensure_success(client.get(address).await.send().await?)?;
+            let text = crate::client::text(resp).await?;
             let sha256 = sha256_hex(&text);
             if pinned_sha256(url).is_some_and(|want| want != sha256) {
                 return Err(Error::Unsupported(format!(
@@ -565,7 +564,7 @@ impl Store {
 
     /// Fetches the script's update address. Returns the new source when it
     /// is a later version, or `None` when this one is current.
-    pub async fn find_update(&self, client: &reqwest::Client, id: &str) -> Result<Option<String>> {
+    pub async fn find_update(&self, client: &Client, id: &str) -> Result<Option<String>> {
         let item = self
             .get(id)
             .ok_or_else(|| Error::Unsupported("that script is not installed".into()))?;
@@ -598,16 +597,14 @@ impl Store {
 }
 
 /// Fetches a script from a web address.
-pub async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String> {
+pub async fn fetch_text(client: &Client, url: &str) -> Result<String> {
     let parsed = Url::parse(url)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(Error::Unsupported(
             "a script can only be installed from a web address".into(),
         ));
     }
-    Ok(ensure_success(client.get(parsed).send().await?)?
-        .text()
-        .await?)
+    crate::client::text(ensure_success(client.get(parsed).await.send().await?)?).await
 }
 
 #[cfg(test)]
@@ -803,7 +800,7 @@ mod tests {
     fn values_stay_after_reopening_and_scripts_are_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let client = reqwest::Client::new();
+        let client = Client::from(reqwest::Client::new());
         let store = Store::open(dir.path());
         let item = rt.block_on(store.install(&client, HEAD, None)).unwrap();
         store

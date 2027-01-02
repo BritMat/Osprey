@@ -474,11 +474,13 @@ function renderNet(n) {
   document.body.dataset.route = n.key;
   document.body.classList.toggle('route-down', !n.ok);
   $('route-label').textContent = n.label;
-  $('route-pill').title = n.route + (n.ok ? '' : ' (not reachable, nothing is being sent)');
+  // Closed on purpose: the saved route could not be used at start up.
+  const closed = !n.ok && n.route.startsWith('closed');
+  $('route-pill').title = n.route + (n.ok || closed ? '' : ' (not reachable, nothing is being sent)');
 
   const s = n.stats;
   $('net-status').innerHTML = `
-    <strong><i class="dot"></i>${esc(n.label)}${n.ok ? '' : ' is not reachable'}</strong>
+    <strong><i class="dot"></i>${closed ? 'No connection' : esc(n.label)}${n.ok || closed ? '' : ' is not reachable'}</strong>
     <span>${esc(n.route)}</span>
     ${!n.ok || s.last_error ? `<span class="problem">${esc(n.problem || s.last_error || '')}</span>` : ''}`;
   document.querySelectorAll('.mode').forEach((m) => {

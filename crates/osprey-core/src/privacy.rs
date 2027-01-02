@@ -505,6 +505,7 @@ pub async fn check_exposure(opts: &crate::client::RequestOptions) -> Exposure {
         }
         match client
             .get("https://check.torproject.org/api/ip")
+            .await
             .send()
             .await
         {
@@ -528,6 +529,7 @@ pub async fn check_exposure(opts: &crate::client::RequestOptions) -> Exposure {
 
     match client
         .get("https://www.cloudflare.com/cdn-cgi/trace")
+        .await
         .send()
         .await
     {

@@ -126,6 +126,7 @@ async fn proxy_gets_the_hostname_never_a_local_dns_answer() {
 
     let body = client
         .get("http://video.cdn.invalid/clip.mp4")
+        .await
         .send()
         .await
         .unwrap()
@@ -156,6 +157,7 @@ async fn tor_mode_routes_everything_and_hides_the_app_identity() {
     let body = build_client(&o)
         .unwrap()
         .get("http://site.invalid/watch")
+        .await
         .send()
         .await
         .unwrap()
@@ -200,7 +202,11 @@ async fn nothing_is_sent_when_the_proxy_is_down() {
         ..Default::default()
     };
     let client = build_client(&opts(p)).unwrap();
-    let result = client.get(format!("http://{web}/secret")).send().await;
+    let result = client
+        .get(format!("http://{web}/secret"))
+        .await
+        .send()
+        .await;
     assert!(
         result.is_err(),
         "request must fail, not fall back to direct"

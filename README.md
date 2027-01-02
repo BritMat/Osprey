@@ -194,7 +194,7 @@ Records the version, the arguments, each step and the full chain of causes if so
 
 On Windows, double click `dev.bat` and press **B**, or run `dev browser`. It builds the browser the first time, runs its self-test, then opens it. Elsewhere: `cargo run --release -p osprey-app`.
 
-It uses the web engine your system already has (Edge WebView2 on Windows, WebKit on macOS and Linux) instead of bundling a whole Chromium, so it starts fast and stays light. Measured at rest with four tabs open and a video looping in a background tab, the whole browser used about 1 percent of one CPU core. Background tabs are hidden so the engine throttles them, and after 20 minutes they are put to sleep and reload when you come back.
+It uses the web engine your system already has (Edge WebView2 on Windows, WebKit on macOS and Linux) instead of bundling a whole Chromium, so it starts fast and stays light. Measured at rest with four tabs open and a video looping in a background tab, the whole browser used about 1 percent of one CPU core. Background tabs are hidden so the engine throttles them, and after 20 minutes they are put to sleep and reload when you come back. One that plays sound or holds text you typed stays awake.
 
 **What it does**
 
@@ -234,6 +234,8 @@ Two download styles, in the Network panel:
 
 - **Natural** (default): four connections at a time with short random pauses, like a player filling its buffer.
 - **Fast**: eight or more connections, no pauses. Quickest, easier for a site to notice.
+
+In both, a connection that is done takes over half of what the slowest one still has, so one bad connection does not hold up a file.
 
 To be honest about the limits: this makes downloads look like the browser fetching media, but a determined site can still tell some tools apart by deeper details, such as how the encrypted connection is set up. It does not get around DRM, logins or paywalls, and it should only be used for media you are allowed to save.
 

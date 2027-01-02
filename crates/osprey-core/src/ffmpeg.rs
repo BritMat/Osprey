@@ -17,8 +17,18 @@ pub fn binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
+/// ffmpeg, without a black window on Windows. Closing that window would
+/// end the join halfway.
+fn command() -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(binary());
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 pub async fn is_available() -> bool {
-    Command::new(binary())
+    command()
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -29,7 +39,7 @@ pub async fn is_available() -> bool {
 }
 
 async fn run(args: Vec<OsString>) -> Result<()> {
-    let output = Command::new(binary())
+    let output = command()
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
         .args(&args)
         .stdin(Stdio::null())
@@ -55,21 +65,19 @@ fn os(s: &str) -> OsString {
     s.into()
 }
 
+/// A file to read. Only files: what was downloaded could be a playlist in
+/// disguise, and ffmpeg would fetch what it names past the gateway.
+fn input(path: &Path) -> [OsString; 4] {
+    [os("-protocol_whitelist"), os("file"), os("-i"), path.into()]
+}
+
 /// Copies the streams into a new container without re-encoding. Fast and
 /// lossless. Used to turn stitched .ts segments into a normal .mp4.
-pub async fn remux(input: &Path, output: &Path) -> Result<()> {
+pub async fn remux(from: &Path, output: &Path) -> Result<()> {
+    let mut args = input(from).to_vec();
     // Only audio and video. HLS streams often carry ID3 data tracks that
     // MP4 cannot hold.
-    let mut args = vec![
-        os("-i"),
-        input.into(),
-        os("-map"),
-        os("0:v?"),
-        os("-map"),
-        os("0:a?"),
-        os("-c"),
-        os("copy"),
-    ];
+    args.extend(["-map", "0:v?", "-map", "0:a?", "-c", "copy"].map(os));
     if is_mp4_family(output) {
         args.extend([os("-movflags"), os("+faststart")]);
     }
@@ -80,18 +88,8 @@ pub async fn remux(input: &Path, output: &Path) -> Result<()> {
 /// Joins a video file and a separate audio file into one, without
 /// re-encoding.
 pub async fn mux(video: &Path, audio: &Path, output: &Path) -> Result<()> {
-    let mut args = vec![
-        os("-i"),
-        video.into(),
-        os("-i"),
-        audio.into(),
-        os("-map"),
-        os("0:v:0"),
-        os("-map"),
-        os("1:a:0"),
-        os("-c"),
-        os("copy"),
-    ];
+    let mut args = [input(video), input(audio)].concat();
+    args.extend(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"].map(os));
     if is_mp4_family(output) {
         args.extend([os("-movflags"), os("+faststart")]);
     }
@@ -110,12 +108,12 @@ fn ext(p: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-/// Converts `input` to the format implied by the extension of `output`.
+/// Converts `from` to the format implied by the extension of `output`.
 /// With `copy_only` the streams are copied as they are (fast, no quality
 /// loss, only works when the target container supports the codecs).
-pub async fn convert(input: &Path, output: &Path, copy_only: bool) -> Result<()> {
+pub async fn convert(from: &Path, output: &Path, copy_only: bool) -> Result<()> {
     if copy_only {
-        return remux(input, output).await;
+        return remux(from, output).await;
     }
     let preset: &[&str] = match ext(output).as_str() {
         "mp3" => &["-vn", "-c:a", "libmp3lame", "-q:a", "2"],
@@ -153,7 +151,7 @@ pub async fn convert(input: &Path, output: &Path, copy_only: bool) -> Result<()>
         "gif" => &["-vf", "fps=12,scale=480:-1:flags=lanczos", "-an"],
         _ => &[],
     };
-    let mut args = vec![os("-i"), input.into()];
+    let mut args = input(from).to_vec();
     args.extend(preset.iter().map(|s| os(s)));
     args.push(output.into());
     run(args).await

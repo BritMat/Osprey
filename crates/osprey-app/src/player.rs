@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use osprey_core::privacy::{Privacy, Route};
-use osprey_core::{FetchOptions, MediaKind, RequestOptions};
+use osprey_core::{CookieLookup, FetchOptions, MediaKind, RequestOptions};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager as _, Webview};
 use url::Url;
@@ -90,15 +90,24 @@ fn name_for(url: &str, kind: MediaKind) -> String {
     last
 }
 
-/// The cookies a web view would send to `url`. Read on a worker thread: on
-/// Windows, reading them on the main thread would freeze the app.
-async fn cookies_of(wv: Webview, target: Url) -> String {
+/// The cookies a web view would send to `url` from `page`. Read on a worker
+/// thread: on Windows, reading them on the main thread would freeze the app.
+async fn cookies_of(wv: Webview, target: Url, page: Option<Url>) -> String {
+    use tauri::webview::cookie::SameSite;
+    // Cookies marked for their own site stay home when another site's page
+    // asks, as in the browser. The check of a video a page names would
+    // otherwise be a visit to that address with the person logged in.
+    let other_site = page.is_some_and(|p| !crate::media::same_site(&p, &target));
     tokio::task::spawn_blocking(move || wv.cookies_for_url(target))
         .await
         .ok()
         .and_then(|r| r.ok())
         .unwrap_or_default()
         .iter()
+        .filter(|c| {
+            let own_site_only = matches!(c.same_site(), Some(SameSite::Lax | SameSite::Strict));
+            !(other_site && own_site_only)
+        })
         .map(|c| format!("{}={}", c.name(), c.value()))
         .collect::<Vec<_>>()
         .join("; ")
@@ -110,51 +119,58 @@ pub async fn tab_cookies(app: &AppHandle, label: Option<&str>, url: &str) -> Str
         return String::new();
     };
     match app.get_webview(label) {
-        Some(wv) => cookies_of(wv, target).await,
+        Some(wv) => cookies_of(wv, target, None).await,
         None => String::new(),
     }
 }
 
-/// The cookies for a download. Its tab may be asleep or closed, or from
-/// before a restart. Normal tabs share one cookie store, so any other one
-/// can answer for it. A private tab's cookies are gone with the tab.
-pub async fn download_cookies(app: &AppHandle, req: &DownloadRequest) -> String {
-    let own = req.tab_label.as_deref().and_then(|l| app.get_webview(l));
-    let wv = match own {
-        Some(wv) => Some(wv),
-        None if req.private => None,
-        None => crate::any_normal_tab(app),
-    };
-    match (wv, Url::parse(&req.url)) {
-        (Some(wv), Ok(target)) => cookies_of(wv, target).await,
-        _ => String::new(),
-    }
-}
-
-/// The cookies to send, unless the request already has the real ones.
-pub async fn cookies_for(app: &AppHandle, req: &DownloadRequest) -> String {
-    if capture::header(&req.sent, "Cookie").is_some() {
-        return String::new();
-    }
-    tab_cookies(app, req.tab_label.as_deref(), &req.url).await
+/// Finds the cookies for each address `req` leads to: the playlist, and the
+/// pieces and keys on other servers. The tab may be asleep or closed, or
+/// from before a restart. Normal tabs share one cookie store, so any other
+/// one can answer for it. A private tab's cookies are gone with the tab.
+pub fn cookies(app: &AppHandle, req: &DownloadRequest) -> CookieLookup {
+    let (app, label, private) = (app.clone(), req.tab_label.clone(), req.private);
+    let page = Url::parse(&req.page).ok();
+    std::sync::Arc::new(move |target| {
+        let own = label.as_deref().and_then(|l| app.get_webview(l));
+        let wv = match own {
+            Some(wv) => Some(wv),
+            None if private => None,
+            None => crate::any_normal_tab(&app),
+        };
+        let page = page.clone();
+        Box::pin(async move {
+            match wv {
+                Some(wv) => cookies_of(wv, target, page).await,
+                None => String::new(),
+            }
+        })
+    })
 }
 
 /// Request settings that make a check or download look like the tab's
 /// own player: same identity, cookies and referrer, same route. What the
-/// player really sent is used when it is known.
-pub fn player_request(req: &DownloadRequest, cookies: &str, gateway_url: String) -> RequestOptions {
+/// player really sent is used when it is known. Its cookies and login only
+/// go to the site it sent them to.
+pub fn player_request(
+    req: &DownloadRequest,
+    cookies: Option<CookieLookup>,
+    gateway_url: String,
+) -> RequestOptions {
     let user_agent = capture::header(&req.sent, "User-Agent")
         .map(str::to_string)
         .or(Some(req.identity.user_agent.clone()))
         .filter(|u| !u.is_empty());
     RequestOptions {
-        headers: browser_headers(req, cookies),
+        headers: browser_headers(req),
         user_agent,
         privacy: Privacy {
             route: Route::Proxy(gateway_url),
             ..Default::default()
         },
         circuit: None,
+        secrets_for: Some(req.url.clone()),
+        cookies,
     }
 }
 
@@ -168,7 +184,7 @@ pub struct How {
 
 pub fn fetch_options(
     req: &DownloadRequest,
-    cookies: &str,
+    cookies: Option<CookieLookup>,
     gateway_url: String,
     out_dir: PathBuf,
     how: How,
@@ -204,7 +220,10 @@ pub fn fetch_options(
                     .as_deref()
                     .or(req.audio.as_ref().map(|a| a.ext.as_str()))
                     .unwrap_or("mp4");
-                let name = format!("{t}{quality}{tag}.{ext}");
+                // A long title gives way, not the quality behind it.
+                let ending = format!("{quality}{tag}.{ext}");
+                let room = osprey_core::MAX_NAME.saturating_sub(ending.len());
+                let name = format!("{}{ending}", osprey_core::shorten(t, room));
                 out_dir.join(osprey_core::sanitize_filename(&name))
             }
             _ => out_dir,
@@ -246,19 +265,16 @@ fn fetch_site(page: &Url, media: &Url) -> &'static str {
     }
 }
 
-/// The headers a browser sends when its player loads this media.
-fn browser_headers(req: &DownloadRequest, cookies: &str) -> Vec<(String, String)> {
+/// The headers a browser sends when its player loads this media. Cookies
+/// come on top, see [`cookies`].
+fn browser_headers(req: &DownloadRequest) -> Vec<(String, String)> {
     if !req.sent.is_empty() {
-        let mut h: Vec<(String, String)> = req
+        return req
             .sent
             .iter()
             .filter(|(k, _)| !k.eq_ignore_ascii_case("user-agent"))
             .cloned()
             .collect();
-        if !cookies.is_empty() {
-            h.push(("Cookie".into(), cookies.to_string()));
-        }
-        return h;
     }
     let mut h: Vec<(String, String)> = Vec::new();
     let id = &req.identity;
@@ -342,9 +358,6 @@ fn browser_headers(req: &DownloadRequest, cookies: &str) -> Vec<(String, String)
             h.push(("sec-ch-ua-platform".into(), format!("\"{}\"", id.platform)));
         }
     }
-    if !cookies.is_empty() {
-        h.push(("Cookie".into(), cookies.to_string()));
-    }
     h
 }
 
@@ -390,7 +403,7 @@ pub mod tests {
             "https://www.site.test/watch/1",
             MediaKind::Hls,
         );
-        let h = browser_headers(&r, "sid=1; pref=x");
+        let h = browser_headers(&r);
         assert_eq!(get(&h, "Origin"), Some("https://www.site.test"));
         assert_eq!(get(&h, "Referer"), Some("https://www.site.test/"));
         assert_eq!(get(&h, "Sec-Fetch-Mode"), Some("cors"));
@@ -401,7 +414,6 @@ pub mod tests {
             Some("\"Microsoft Edge WebView2\";v=\"140\"")
         );
         assert_eq!(get(&h, "sec-ch-ua-platform"), Some("\"Windows\""));
-        assert_eq!(get(&h, "Cookie"), Some("sid=1; pref=x"));
     }
 
     #[test]
@@ -411,7 +423,7 @@ pub mod tests {
             "https://www.site.test/watch/1",
             MediaKind::Direct,
         );
-        let h = browser_headers(&r, "");
+        let h = browser_headers(&r);
         assert_eq!(get(&h, "Origin"), None);
         assert_eq!(get(&h, "Sec-Fetch-Dest"), Some("video"));
         assert_eq!(get(&h, "Sec-Fetch-Mode"), Some("no-cors"));
@@ -423,7 +435,7 @@ pub mod tests {
             "https://www.site.test/watch/1",
             MediaKind::Direct,
         );
-        let h = browser_headers(&same, "");
+        let h = browser_headers(&same);
         assert_eq!(get(&h, "Sec-Fetch-Dest"), Some("audio"));
         assert_eq!(get(&h, "Sec-Fetch-Site"), Some("same-origin"));
         assert_eq!(get(&h, "Referer"), Some("https://www.site.test/watch/1"));
@@ -438,7 +450,7 @@ pub mod tests {
         );
         let n = fetch_options(
             &r,
-            "",
+            None,
             "socks5h://127.0.0.1:1".into(),
             "/tmp".into(),
             How {
@@ -450,7 +462,7 @@ pub mod tests {
         assert_eq!((n.hls.concurrency, n.direct.connections), (4, 4));
         let f = fetch_options(
             &r,
-            "",
+            None,
             "socks5h://127.0.0.1:1".into(),
             "/tmp".into(),
             How {
@@ -475,7 +487,7 @@ pub mod tests {
         picked.max_height = Some(720);
         let p = fetch_options(
             &picked,
-            "",
+            None,
             "socks5h://127.0.0.1:1".into(),
             "/tmp".into(),
             How {
@@ -508,7 +520,7 @@ pub mod tests {
             style: DownloadStyle::Natural,
             circuits: 0,
         };
-        let opts = fetch_options(&r, "", "socks5h://127.0.0.1:1".into(), "out".into(), how);
+        let opts = fetch_options(&r, None, "socks5h://127.0.0.1:1".into(), "out".into(), how);
         assert_eq!(
             opts.output.unwrap().file_name().unwrap().to_string_lossy(),
             "Episode 7_ The Gateway 1080p AV1.mkv"
@@ -529,7 +541,7 @@ pub mod tests {
             style: DownloadStyle::Fast,
             circuits: 0,
         };
-        let opts = fetch_options(&r, "", "socks5h://127.0.0.1:1".into(), "out".into(), how);
+        let opts = fetch_options(&r, None, "socks5h://127.0.0.1:1".into(), "out".into(), how);
         assert_eq!(opts.hls.track.as_deref(), Some("dash-a"));
         assert_eq!(
             opts.output.unwrap().file_name().unwrap().to_string_lossy(),
@@ -546,7 +558,7 @@ pub mod tests {
             ("User-Agent".into(), "real".into()),
             ("X-Token".into(), "abc".into()),
         ];
-        let opts = player_request(&r, "", "socks5h://127.0.0.1:1".into());
+        let opts = player_request(&r, None, "socks5h://127.0.0.1:1".into());
         assert_eq!(opts.user_agent.as_deref(), Some("real"));
         assert_eq!(
             capture::header(&opts.headers, "Referer"),
@@ -557,13 +569,12 @@ pub mod tests {
         assert_eq!(capture::header(&opts.headers, "User-Agent"), None);
         assert_eq!(capture::header(&opts.headers, "Sec-Fetch-Mode"), None);
 
-        // No cookie seen on the request: the tab's cookies fill in.
-        let opts = player_request(&r, "a=1", "socks5h://127.0.0.1:1".into());
-        assert_eq!(capture::header(&opts.headers, "Cookie"), Some("a=1"));
+        // What is secret in them belongs to the address they were sent to.
+        assert_eq!(opts.secrets_for.as_deref(), Some("https://cdn.test/m"));
 
         // Without captured headers nothing changes.
         r.sent.clear();
-        let opts = player_request(&r, "", "socks5h://127.0.0.1:1".into());
+        let opts = player_request(&r, None, "socks5h://127.0.0.1:1".into());
         assert_eq!(opts.user_agent.as_deref(), Some("guess"));
         assert_eq!(
             capture::header(&opts.headers, "Referer"),

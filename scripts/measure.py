@@ -5,8 +5,9 @@ What it measures:
 
   downloads  Speed and CPU time of `osprey get` next to curl, aria2 and
              ffmpeg, for a file, an HLS stream and a DASH stream, on a local
-             server. Once at full speed, and once with every connection held
-             to a set rate, the way many real servers hold each connection.
+             server. Once at full speed, once with every connection held to
+             a set rate, the way many real servers hold each connection, and
+             the file once more with one connection in eight much slower.
   app        Start up time to a usable window (cold and warm), memory with
              1, 5 and 10 tabs, and CPU use while idle.
 
@@ -26,6 +27,7 @@ Nothing here contacts anything outside this computer.
 import argparse
 import datetime
 import http.server
+import itertools
 import json
 import os
 import platform
@@ -51,15 +53,23 @@ MB = 1024 * 1024
 
 # ---------------------------------------------------------------- server
 
-def make_handler(folder, rate):
+def make_handler(folder, rate, uneven=False):
     """A file server with byte ranges. With `rate` (bytes a second) each
-    connection is held to that speed."""
+    connection is held to that speed, and with `uneven` one in eight to an
+    eighth of it."""
+
+    numbers = itertools.count()
 
     types = {".m3u8": "application/vnd.apple.mpegurl", ".mpd": "application/dash+xml",
              ".ts": "video/mp2t", ".m4s": "video/iso.segment", ".mp4": "video/mp4"}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            slow = uneven and next(numbers) % 8 == 3
+            self.rate = rate / 8 if slow else rate
 
         def log_message(self, *a):
             pass
@@ -116,8 +126,8 @@ def make_handler(folder, rate):
                         return
                     left -= len(chunk)
                     sent += len(chunk)
-                    if rate:
-                        ahead = sent / rate - (time.perf_counter() - began)
+                    if self.rate:
+                        ahead = sent / self.rate - (time.perf_counter() - began)
                         if ahead > 0:
                             time.sleep(ahead)
 
@@ -127,10 +137,13 @@ def make_handler(folder, rate):
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # With Python's own 5, eight connections at once are one too many now and
+    # then, and the one left out tries again a whole second later.
+    request_queue_size = 64
 
 
-def start_server(folder, rate):
-    server = Server(("127.0.0.1", 0), make_handler(folder.resolve(), rate))
+def start_server(folder, rate, uneven=False):
+    server = Server(("127.0.0.1", 0), make_handler(folder.resolve(), rate, uneven))
     server.hits = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
@@ -249,19 +262,22 @@ def measure_downloads(args, tmp):
     file_mb = (media / "file.bin").stat().st_size / MB
     stream_mb = (media / "source.mp4").stat().st_size / MB if streams else None
     results = []
-    modes = [("full speed", None), (f"{args.rate_mb:g} MB/s per connection", int(args.rate_mb * MB))]
-    for mode, rate in modes:
-        server, base = start_server(media, rate)
+    held = int(args.rate_mb * MB)
+    modes = [("full speed", None, False), (f"{args.rate_mb:g} MB/s per connection", held, False),
+             ("the same, 1 in 8 much slower", held, True)]
+    for mode, rate, uneven in modes:
+        server, base = start_server(media, rate, uneven)
         try:
             jobs = []
             f = out / "file.bin"
             jobs.append(("file", "osprey get", lambda f=f: [str(cli), "get", "--direct", "-c", "8", f"{base}/file.bin", "-o", str(f)], f, osprey_env, file_mb))
-            if curl:
+            # curl has one connection, so its time would be a matter of luck.
+            if curl and not uneven:
                 jobs.append(("file", "curl (1 connection)", lambda f=f: [curl, "-s", "-o", str(f), f"{base}/file.bin"], f, None, file_mb))
             if aria2:
                 jobs.append(("file", "aria2 (8 connections)", lambda f=f: [aria2, "-q", "-x8", "-s8", "-k1M", "--allow-overwrite=true",
                                                                         "-d", str(f.parent), "-o", f.name, f"{base}/file.bin"], f, None, file_mb))
-            if streams:
+            if streams and not uneven:
                 for kind, path in (("HLS", "hls/index.m3u8"), ("DASH", "dash/out.mpd")):
                     s = out / f"{kind.lower()}.mp4"
                     jobs.append((kind, "osprey get", lambda s=s, p=path: [str(cli), "get", "--direct", "-c", "8", f"{base}/{p}", "-o", str(s)], s, osprey_env, stream_mb))

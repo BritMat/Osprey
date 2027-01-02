@@ -133,7 +133,7 @@ pub async fn bypass(opts: &RequestOptions, url: &str, max_hops: usize) -> Result
             continue;
         }
 
-        let resp = match client.get(current.clone()).send().await {
+        let resp = match client.get(current.clone()).await.send().await {
             Ok(r) => r,
             Err(e) => {
                 note = Some(format!("stopped, could not open {current}: {e}"));
@@ -178,7 +178,7 @@ pub async fn bypass(opts: &RequestOptions, url: &str, max_hops: usize) -> Result
         if !is_html {
             break;
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = crate::client::text(resp).await.unwrap_or_default();
 
         let found = meta_refresh_target(&body)
             .map(|t| (t, Step::MetaRefresh))
@@ -450,13 +450,13 @@ pub async fn ask_bypass_vip(
     let client = crate::client::build_client(opts).map_err(|e| e.to_string())?;
     let resp = client
         .get(fallback.endpoint)
+        .await
         .query(&[("url", link)])
         .header("x-api-key", fallback.key)
         .send()
         .await
         .map_err(|e| format!("could not reach bypass.vip: {e}"))?;
-    let body = resp
-        .text()
+    let body = crate::client::text(resp)
         .await
         .map_err(|e| format!("could not read the answer from bypass.vip: {e}"))?;
     read_bypass_vip_answer(&body)

@@ -410,6 +410,22 @@ const mix = (top, a, under) => { const t = top.map((x, i) => Math.round(x * a + 
     await page.close();
   }
 
+  // ---- a saved route that could not be read ----
+  {
+    const { page } = await open(browser, { width: 1280, height: 800 });
+    await page.evaluate(() => {
+      const why = 'The saved connection could not be read, so nothing is sent. Pick one here to carry on.';
+      window.__osprey.emit('net', Object.assign(window.__osprey.net, { key: 'closed', label: 'No connection', mode: { mode: 'closed' }, route: 'closed, nothing is sent', ok: false, problem: why }));
+    });
+    await page.click('#route-pill');
+    await page.waitForTimeout(150);
+    const said = (await page.textContent('#net-status')).replace(/\s+/g, ' ').trim();
+    const picked = await page.locator('.mode.on').count();
+    await page.screenshot({ path: path.join(out, 'closed.png') });
+    check('a closed connection says so, and no route looks picked', /^No connection closed, nothing is sent The saved connection/.test(said) && picked === 0, { said, picked });
+    await page.close();
+  }
+
   // ---- idle means idle ----
   {
     const { page } = await open(browser, { width: 1280, height: 800 });

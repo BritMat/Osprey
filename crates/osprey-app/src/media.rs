@@ -949,7 +949,7 @@ fn spawn_check(app: AppHandle, tab: u32, url: String, page: String, sent: Vec<(S
             page: page.clone(),
             identity,
             tab_label: Some(label_of(tab)),
-            private: false,
+            private: crate::tab_is_private(&st, tab),
             title: None,
             max_height: None,
             sent,
@@ -959,8 +959,8 @@ fn spawn_check(app: AppHandle, tab: u32, url: String, page: String, sent: Vec<(S
             track: None,
             ext: None,
         };
-        let cookies = player::cookies_for(&app, &req).await;
-        let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
+        let cookies = Some(player::cookies(&app, &req));
+        let opts = player::player_request(&req, cookies, st.gateway.proxy_url());
         let verdict = match osprey_core::build_client(&opts) {
             Ok(client) => {
                 match tokio::time::timeout(CHECK_TIMEOUT, inspect::inspect(&client, &url)).await {

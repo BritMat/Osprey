@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use osprey_core::Client;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
@@ -35,13 +36,13 @@ const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// One preview picture: the only address its token may fetch.
 struct Image {
-    client: reqwest::Client,
+    client: Client,
     url: String,
     created: Instant,
 }
 
 struct Session {
-    client: reqwest::Client,
+    client: Client,
     created: Instant,
     /// Playlists made here, by name: one that joins a video and its
     /// separate audio (named ""), or the ones made from a DASH manifest.
@@ -97,7 +98,7 @@ impl Preview {
 
     /// Makes `client` (which carries the tab's identity) usable for a
     /// preview and returns the address the player should load `target` from.
-    pub fn open(&self, client: reqwest::Client, target: &str) -> String {
+    pub fn open(&self, client: Client, target: &str) -> String {
         let token = self.add_session(client, HashMap::new());
         proxied(self.addr, &token, target)
     }
@@ -106,12 +107,7 @@ impl Preview {
     /// plays it. `files` holds `master.m3u8`, which names the others by
     /// their names, so the player finds them next to it. Every piece goes
     /// through this server like any other preview.
-    pub fn open_set(
-        &self,
-        client: reqwest::Client,
-        base: &Url,
-        files: Vec<(String, String)>,
-    ) -> String {
+    pub fn open_set(&self, client: Client, base: &Url, files: Vec<(String, String)>) -> String {
         let token = self.token();
         let made = files
             .into_iter()
@@ -130,7 +126,7 @@ impl Preview {
 
     /// The same for a video and audio kept in separate streams. The player
     /// gets one playlist naming both, so it plays them together.
-    pub fn open_joined(&self, client: reqwest::Client, video: &str, audio: &str) -> String {
+    pub fn open_joined(&self, client: Client, video: &str, audio: &str) -> String {
         let token = self.token();
         let text = joined_playlist(
             &proxied(self.addr, &token, video),
@@ -147,7 +143,7 @@ impl Preview {
     /// A local address for one picture, fetched with the tab's identity.
     /// Pictures have their own small store, so they never push out a
     /// running preview. The answer must really be an image.
-    pub fn open_image(&self, client: reqwest::Client, target: &str) -> String {
+    pub fn open_image(&self, client: Client, target: &str) -> String {
         let token = self.token();
         let mut images = self.images.lock().expect("images");
         if images.len() >= MAX_IMAGES {
@@ -186,18 +182,13 @@ impl Preview {
         }
     }
 
-    fn add_session(&self, client: reqwest::Client, made: HashMap<String, String>) -> String {
+    fn add_session(&self, client: Client, made: HashMap<String, String>) -> String {
         let token = self.token();
         self.insert_session(token.clone(), client, made);
         token
     }
 
-    fn insert_session(
-        &self,
-        token: String,
-        client: reqwest::Client,
-        made: HashMap<String, String>,
-    ) {
+    fn insert_session(&self, token: String, client: Client, made: HashMap<String, String>) {
         let mut sessions = self.sessions.lock().expect("sessions");
         sessions.retain(|_, s| s.created.elapsed() < Duration::from_secs(3 * 3600));
         if sessions.len() >= MAX_SESSIONS {
@@ -335,7 +326,7 @@ impl Preview {
             .await;
         };
 
-        let mut req = client.get(target.clone());
+        let mut req = client.get(&target).await;
         if let Some(r) = &range {
             req = req.header(reqwest::header::RANGE, r);
         }
@@ -435,8 +426,9 @@ impl Preview {
 
 /// Fetches a picture. Only raster images up to 4 MB pass. SVG is left out,
 /// since it can carry script.
-async fn fetch_image(client: &reqwest::Client, url: &str) -> Option<(String, Vec<u8>)> {
-    let resp = tokio::time::timeout(Duration::from_secs(20), client.get(url).send())
+async fn fetch_image(client: &Client, url: &str) -> Option<(String, Vec<u8>)> {
+    let request = client.get(url).await;
+    let resp = tokio::time::timeout(Duration::from_secs(20), request.send())
         .await
         .ok()?
         .ok()?;
@@ -570,7 +562,7 @@ mod tests {
             ("master.m3u8".to_string(), "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv0.m3u8\n".to_string()),
             ("v0.m3u8".to_string(), "#EXTM3U\n#EXT-X-MAP:URI=\"https://cdn.test/v/init.mp4\"\n#EXTINF:4,\nhttps://cdn.test/v/1.m4s\n#EXT-X-ENDLIST\n".to_string()),
         ];
-        let master = p.open_set(reqwest::Client::new(), &base, files);
+        let master = p.open_set(reqwest::Client::new().into(), &base, files);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let get = |u: String| {
             let client = client.clone();
@@ -639,7 +631,7 @@ mod tests {
         let svg = serve("image/svg+xml", b"<svg/>").await;
 
         let r = client
-            .get(p.open_image(client.clone(), &png))
+            .get(p.open_image(client.clone().into(), &png))
             .send()
             .await
             .unwrap();
@@ -649,7 +641,7 @@ mod tests {
 
         for bad in [html, svg] {
             let r = client
-                .get(p.open_image(client.clone(), &bad))
+                .get(p.open_image(client.clone().into(), &bad))
                 .send()
                 .await
                 .unwrap();

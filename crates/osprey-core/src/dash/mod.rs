@@ -17,7 +17,7 @@ use url::Url;
 
 pub use mpd::{parse, Content, IndexRanges, Manifest, Period, Piece, Pieces, Track};
 
-use crate::client::{ensure_success, Clients};
+use crate::client::{ensure_success, Client, Clients};
 use crate::direct::DirectOptions;
 use crate::error::{Error, Result};
 use crate::hls::parser::{ByteRange, InitMap, MediaPlaylist, Segment};
@@ -26,8 +26,8 @@ use crate::progress::{Progress, ProgressFn};
 
 /// Downloads and reads a manifest. Returns the address after redirects
 /// too, since relative addresses resolve against it.
-pub async fn load(client: &reqwest::Client, url: &str) -> Result<(Manifest, Url)> {
-    let mut resp = ensure_success(client.get(url).send().await?)?;
+pub async fn load(client: &Client, url: &str) -> Result<(Manifest, Url)> {
+    let mut resp = ensure_success(client.get(url).await.send().await?)?;
     let base = resp.url().clone();
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
@@ -343,7 +343,7 @@ const MAX_INDEX: u64 = 4 * 1024 * 1024;
 /// not need this, since a whole file is fetched faster in one go. A track
 /// whose index cannot be read stays a whole file. Returns how many tracks
 /// were turned into pieces.
-pub async fn read_indexes(client: &reqwest::Client, m: &mut Manifest) -> usize {
+pub async fn read_indexes(client: &Client, m: &mut Manifest) -> usize {
     let jobs: Vec<(&mut Track, Url, IndexRanges)> = m
         .periods
         .iter_mut()
@@ -372,14 +372,15 @@ pub async fn read_indexes(client: &reqwest::Client, m: &mut Manifest) -> usize {
 }
 
 /// Fetches a whole-file track's index and lists its pieces as byte ranges.
-async fn index_pieces(client: &reqwest::Client, url: &Url, ix: IndexRanges) -> Option<Pieces> {
+async fn index_pieces(client: &Client, url: &Url, ix: IndexRanges) -> Option<Pieces> {
     let want = ix.index.length;
     if want == 0 || want > MAX_INDEX {
         return None;
     }
     let end = ix.index.offset + want - 1;
     let mut resp = client
-        .get(url.clone())
+        .get(url)
+        .await
         .header(
             reqwest::header::RANGE,
             format!("bytes={}-{end}", ix.index.offset),
