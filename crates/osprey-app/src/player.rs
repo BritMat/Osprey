@@ -220,7 +220,10 @@ pub fn fetch_options(
                     .as_deref()
                     .or(req.audio.as_ref().map(|a| a.ext.as_str()))
                     .unwrap_or("mp4");
-                let name = format!("{t}{quality}{tag}.{ext}");
+                // A long title gives way, not the quality behind it.
+                let ending = format!("{quality}{tag}.{ext}");
+                let room = osprey_core::MAX_NAME.saturating_sub(ending.len());
+                let name = format!("{}{ending}", osprey_core::shorten(t, room));
                 out_dir.join(osprey_core::sanitize_filename(&name))
             }
             _ => out_dir,

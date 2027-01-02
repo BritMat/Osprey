@@ -641,7 +641,7 @@ async fn fetch_range(
         match stream.next().await {
             Some(Ok(chunk)) => {
                 buf.extend_from_slice(&chunk);
-                if buf.len() >= WRITE_BUFFER {
+                if buf.len() >= limit.map_or(WRITE_BUFFER, |l| l.step(WRITE_BUFFER)) {
                     let n = flush(&mut file, &mut buf, idx, shared, progress).await?;
                     if let Some(l) = limit {
                         l.take(n).await;
