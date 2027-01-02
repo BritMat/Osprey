@@ -125,7 +125,7 @@ impl Upstream {
                     user.as_ref().map(|u| format!("{u}@")).unwrap_or_default()
                 )
             }
-            Self::Closed { .. } => "closed, nothing goes out".into(),
+            Self::Closed { .. } => "closed, nothing is sent".into(),
         }
     }
 

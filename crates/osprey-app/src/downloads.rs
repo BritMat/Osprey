@@ -921,6 +921,7 @@ impl Manager {
             };
             match osprey_core::fetch(&spec.req.url, &opts, progress).await {
                 Ok(path) => {
+                    crate::openwith::mark_as_from_the_web(&path);
                     let size = tokio::fs::metadata(&path).await.ok().map(|m| m.len());
                     self.update(id, |e| {
                         e.job.rest(JobState::Done);

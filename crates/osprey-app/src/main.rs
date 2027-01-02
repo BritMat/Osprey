@@ -21,9 +21,11 @@ mod capture_win;
 mod dlstore;
 mod downloads;
 mod extensions;
+mod instance;
 #[cfg(target_os = "linux")]
 mod linux_layout;
 mod media;
+mod openwith;
 mod partmap;
 mod player;
 mod prefs;
@@ -32,6 +34,7 @@ mod probe;
 mod scripts;
 mod search;
 mod settings;
+mod sleep;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1136,6 +1139,14 @@ struct Snapshot {
 /// When the process started, for `OSPREY_TIMING`.
 static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+/// The web addresses given on the command line.
+fn start_addresses() -> Vec<String> {
+    std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .collect()
+}
+
 #[tauri::command]
 async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
     // scripts/measure.py reads this line to time the start up.
@@ -1159,10 +1170,7 @@ async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
             probe::schedule(&app);
         } else {
             // Web addresses given on the command line each open in a tab.
-            let starts: Vec<String> = std::env::args()
-                .skip(1)
-                .filter(|a| !a.starts_with('-'))
-                .collect();
+            let starts = start_addresses();
             let restored = starts.is_empty() && restore_session(&app);
             if !restored {
                 if starts.is_empty() {
@@ -1174,6 +1182,7 @@ async fn ui_ready(app: AppHandle) -> Res<Snapshot> {
             }
         }
     }
+    instance::ready();
     let net = net_view(&app).await;
     let st = app.state::<AppState>();
     let panel_open = *st.panel_open.lock().expect("panel");
@@ -1885,7 +1894,7 @@ async fn download_open(app: AppHandle, id: u32) -> Res<()> {
         .downloads
         .path_of(id)
         .ok_or("not finished yet")?;
-    open_with_system(&path, false)
+    openwith::open(path.as_ref())
 }
 
 /// Shows a finished download in its folder, selected.
@@ -1896,44 +1905,7 @@ async fn download_show(app: AppHandle, id: u32) -> Res<()> {
         .downloads
         .path_of(id)
         .ok_or("not finished yet")?;
-    open_with_system(&path, true)
-}
-
-/// The path comes from BM Osprey's own download list, never from a page.
-/// It is passed as one argument, never through a shell.
-fn open_with_system(path: &str, select: bool) -> Res<()> {
-    if !std::path::Path::new(path).exists() {
-        return Err("the file is no longer there".into());
-    }
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("explorer");
-        if select {
-            c.arg(format!("/select,{path}"));
-        } else {
-            c.arg(path);
-        }
-        c
-    } else if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        if select {
-            c.arg("-R");
-        }
-        c.arg(path);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        let target = if select {
-            std::path::Path::new(path)
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        } else {
-            path.to_string()
-        };
-        c.arg(target);
-        c
-    };
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    openwith::show(path.as_ref())
 }
 
 #[tauri::command]
@@ -1945,18 +1917,7 @@ async fn download_open_folder(app: AppHandle) -> Res<()> {
         .expect("settings")
         .downloads_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let opener = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(opener)
-        .arg(&dir)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    openwith::open(&dir)
 }
 
 /// Clears cookies and site data. The normal profile is cleared through any
@@ -2031,13 +1992,14 @@ fn shortcut(app: &AppHandle, id: u32, action: &str) -> Res<()> {
         }
         times.push(Instant::now());
     }
-    let private = st
-        .tabs
-        .lock()
-        .expect("tabs")
-        .map
-        .get(&id)
-        .is_some_and(|t| t.private);
+    let private = {
+        let tabs = st.tabs.lock().expect("tabs");
+        // Keys go to the tab on screen. Another one is making this up.
+        if tabs.active != Some(id) {
+            return Ok(());
+        }
+        tabs.map.get(&id).is_some_and(|t| t.private)
+    };
     match action {
         "new_tab" => {
             create_tab(app, None, private)?;
@@ -2141,49 +2103,6 @@ fn error_page(message: &str) -> String {
 // Background work
 // ---------------------------------------------------------------------
 
-/// Puts background tabs to sleep after a while: their web view is closed
-/// and only the address is kept. Private tabs never sleep.
-fn spawn_sleeper(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(60));
-        loop {
-            tick.tick().await;
-            let st = app.state::<AppState>();
-            let minutes = st.settings.lock().expect("settings").sleep_after_minutes;
-            if minutes == 0 {
-                continue;
-            }
-            let limit = Duration::from_secs(minutes * 60);
-            let sleepy: Vec<u32> = {
-                let mut tabs = st.tabs.lock().expect("tabs");
-                let active = tabs.active;
-                tabs.map
-                    .values_mut()
-                    .filter(|t| {
-                        Some(t.id) != active
-                            && !t.private
-                            && !t.sleeping
-                            && t.last_active.elapsed() > limit
-                    })
-                    .map(|t| {
-                        t.sleeping = true;
-                        t.id
-                    })
-                    .collect()
-            };
-            if sleepy.is_empty() {
-                continue;
-            }
-            for id in &sleepy {
-                if let Some(wv) = tab_webview(&app, *id) {
-                    let _ = wv.close();
-                }
-            }
-            emit_tabs(&app);
-        }
-    });
-}
-
 /// Sends network status to the UI when it changes, checking every five
 /// seconds. The checks are local port probes, so they cost next to nothing.
 fn spawn_net_watch(app: AppHandle) {
@@ -2275,6 +2194,22 @@ fn main() {
     }
     let home = osprey_core::filter::home_dir();
     install_crash_log(home.clone());
+    // A test run of a page touches no list, and may run next to the browser.
+    let mut instance = None;
+    if !probe::active() {
+        match instance::start(&home, &start_addresses()) {
+            instance::Start::First(i) => instance = i,
+            instance::Start::Another { answered } => {
+                if !answered {
+                    eprintln!(
+                        "BM Osprey is already running but does not answer. Close it first, \
+                         in the task manager if it has no window."
+                    );
+                }
+                std::process::exit(i32::from(!answered));
+            }
+        }
+    }
 
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("ospreytext", |ctx, request, responder| {
@@ -2385,8 +2320,13 @@ fn main() {
                 }
             });
 
-            spawn_sleeper(app.handle().clone());
+            sleep::spawn(app.handle().clone());
             spawn_net_watch(app.handle().clone());
+            if let Some(mut instance) = instance.take() {
+                instance.serve(app.handle().clone());
+                // The lock lives as long as the program.
+                app.manage(instance);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2459,6 +2399,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_version_number_is_the_same() {
+        let version = env!("CARGO_PKG_VERSION");
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["version"], version);
+        let notes = include_str!("../../../CHANGELOG.md");
+        let heading = format!("## v{version}");
+        assert!(
+            notes.lines().any(|l| l == heading),
+            "CHANGELOG.md has no {heading:?}, which the release notes are made from"
+        );
+    }
 
     #[test]
     fn address_bar_input() {

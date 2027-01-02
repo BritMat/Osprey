@@ -175,6 +175,11 @@ impl Scripts {
             .retain(|_, t| t.tab != tab);
     }
 
+    /// Whether a script is saving a file from this tab right now.
+    pub async fn is_saving(&self, tab: u32) -> bool {
+        self.saves.lock().await.values().any(|s| s.tab == tab)
+    }
+
     fn note(&self, script: &str, note: String) {
         if probe::active() {
             self.probe_notes.lock().expect("notes").push(ProbeNote {
@@ -203,7 +208,7 @@ impl Scripts {
     }
 }
 
-fn random_token() -> String {
+pub fn random_token() -> String {
     let mut bytes = [0u8; 16];
     // A failure here would be a broken system. The token then only stays
     // empty of randomness for this one tab, so nothing runs with it.
@@ -715,9 +720,11 @@ async fn save_end(app: &AppHandle, tab: u32, id: u32, keep: bool) -> Res<()> {
         Err(e) => Err(e),
     };
     match done {
-        Ok(()) => st
-            .downloads
-            .local_done(job, path.to_string_lossy().into_owned()),
+        Ok(()) => {
+            crate::openwith::mark_as_from_the_web(&path);
+            st.downloads
+                .local_done(job, path.to_string_lossy().into_owned());
+        }
         Err(e) => st.downloads.local_failed(job, &e.to_string()),
     }
     emit_ui(app, "downloads", st.downloads.snapshot());
