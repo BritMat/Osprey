@@ -55,6 +55,10 @@ fn door_file(home: &Path) -> PathBuf {
 }
 
 pub fn start(home: &Path, addresses: &[String]) -> Start {
+    start_within(home, addresses, PATIENCE)
+}
+
+fn start_within(home: &Path, addresses: &[String], patience: Duration) -> Start {
     let _ = std::fs::create_dir_all(home);
     let lock = OpenOptions::new()
         .create(true)
@@ -64,22 +68,31 @@ pub fn start(home: &Path, addresses: &[String]) -> Start {
     let Ok(lock) = lock else {
         return Start::First(None);
     };
-    match lock.try_lock() {
-        Ok(()) => {
-            let door = open_door(home);
-            if let Err(e) = &door {
-                eprintln!("a second start cannot hand over its addresses: {e}");
-            }
-            Start::First(Some(Instance {
-                _lock: lock,
-                door: door.ok(),
-            }))
+    let until = Instant::now() + patience;
+    // Both are tried again and again: the other copy may still be starting,
+    // or be on its way out.
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(_)) => return Start::First(None),
         }
-        Err(TryLockError::WouldBlock) => Start::Another {
-            answered: hand_over(home, addresses, PATIENCE),
-        },
-        Err(TryLockError::Error(_)) => Start::First(None),
+        if hand_over(home, addresses, until).is_some() {
+            return Start::Another { answered: true };
+        }
+        if Instant::now() > until {
+            return Start::Another { answered: false };
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
+    let door = open_door(home);
+    if let Err(e) = &door {
+        eprintln!("a second start cannot hand over its addresses: {e}");
+    }
+    Start::First(Some(Instance {
+        _lock: lock,
+        door: door.ok(),
+    }))
 }
 
 fn open_door(home: &Path) -> std::io::Result<(TcpListener, String)> {
@@ -98,35 +111,23 @@ fn open_door(home: &Path) -> std::io::Result<(TcpListener, String)> {
     Ok((listener, door.token))
 }
 
-/// Gives the addresses to the copy that runs. False when it does not answer.
-fn hand_over(home: &Path, addresses: &[String], patience: Duration) -> bool {
-    let until = Instant::now() + patience;
-    let ask = || -> Option<()> {
-        let door: Door = serde_json::from_slice(&std::fs::read(door_file(home)).ok()?).ok()?;
-        let mut line = serde_json::to_vec(&Message {
-            token: door.token,
-            open: addresses.iter().take(MAX_ADDRESSES).cloned().collect(),
-        })
+/// Gives the addresses to the copy that runs. None when it does not answer.
+fn hand_over(home: &Path, addresses: &[String], until: Instant) -> Option<()> {
+    let door: Door = serde_json::from_slice(&std::fs::read(door_file(home)).ok()?).ok()?;
+    let mut line = serde_json::to_vec(&Message {
+        token: door.token,
+        open: addresses.iter().take(MAX_ADDRESSES).cloned().collect(),
+    })
+    .ok()?;
+    line.push(b'\n');
+    let mut sock = TcpStream::connect(("127.0.0.1", door.port)).ok()?;
+    let left = until.saturating_duration_since(Instant::now());
+    sock.set_read_timeout(Some(left.max(Duration::from_millis(10))))
         .ok()?;
-        line.push(b'\n');
-        let mut sock = TcpStream::connect(("127.0.0.1", door.port)).ok()?;
-        let left = until.saturating_duration_since(Instant::now());
-        sock.set_read_timeout(Some(left.max(Duration::from_millis(10))))
-            .ok()?;
-        sock.write_all(&line).ok()?;
-        let mut answer = [0u8; 3];
-        sock.read_exact(&mut answer).ok()?;
-        (&answer == b"ok\n").then_some(())
-    };
-    loop {
-        if ask().is_some() {
-            return true;
-        }
-        if Instant::now() > until {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    sock.write_all(&line).ok()?;
+    let mut answer = [0u8; 3];
+    sock.read_exact(&mut answer).ok()?;
+    (&answer == b"ok\n").then_some(())
 }
 
 impl Instance {
@@ -230,6 +231,22 @@ mod tests {
         let Start::First(Some(_first)) = start(home.path(), &[]) else {
             panic!("the first copy did not start");
         };
-        assert!(!hand_over(home.path(), &[], Duration::from_millis(300)));
+        let second = start_within(home.path(), &[], Duration::from_millis(300));
+        assert!(matches!(second, Start::Another { answered: false }));
+    }
+
+    /// Closing the browser and starting it again at once.
+    #[test]
+    fn a_copy_on_its_way_out_is_waited_for() {
+        let home = tempfile::tempdir().unwrap();
+        let Start::First(Some(mut first)) = start(home.path(), &[]) else {
+            panic!("the first copy did not start");
+        };
+        first.door = None;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(first);
+        });
+        assert!(matches!(start(home.path(), &[]), Start::First(Some(_))));
     }
 }
