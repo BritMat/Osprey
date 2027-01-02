@@ -4,9 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Once a week with the newest Rust, to hear about new lints and newly found
+  # holes in the crates when nobody has pushed anything.
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # A fixed version, so a new lint in a new Rust does not fail a change that
+  # has nothing to do with it. Raise it when the weekly run is green.
+  RUST: ${{ github.event_name == 'schedule' && 'stable' || '1.101.0' }}
 
 jobs:
   test:
@@ -18,8 +28,9 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Linux libraries for the browser (WebKitGTK), and ffmpeg

@@ -1,17 +1,58 @@
 name: Release
 
-# Push a tag like v0.1.0 and this builds osprey for every platform and
-# attaches the binaries to a GitHub release.
+# Push a tag like v0.1.0, or publish a release with a new tag on the website,
+# and this builds osprey for every platform and attaches the files to the
+# release. They are attached together, once all four builds worked.
+#
+# A pull request that changes this file builds everything too, without
+# publishing, so a mistake in here shows before a release and not during one.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  notes:
+    name: version and notes
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.notes.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      # The version in tauri.conf.json is checked by a test, in every CI run.
+      - name: The tag, Cargo.toml and CHANGELOG.md agree
+        id: notes
+        env:
+          PUSHED: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          tag="${PUSHED:-v$version}"
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::The tag is $tag, but Cargo.toml says $version."
+            exit 1
+          fi
+          awk -v tag="## $tag" '$0==tag{on=1;next} /^## /{on=0} on' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has nothing under '## $tag'."
+            exit 1
+          fi
+          {
+            echo ""
+            echo "Unsigned builds. Windows SmartScreen and macOS Gatekeeper will warn the first time you open them."
+          } >> release-notes.md
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
   build:
     name: build (${{ matrix.target }})
+    needs: notes
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -38,25 +79,48 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} -p osprey-cli -p osprey-app
       - name: Package
         shell: bash
+        env:
+          TAG: ${{ needs.notes.outputs.tag }}
         run: |
-          name="osprey-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
+          name="osprey-$TAG-${{ matrix.target }}"
+          mkdir "$name" dist
           cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "target/${{ matrix.target }}/release/${{ matrix.browser }}" README.md LICENSE "$name/"
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            7z a "$name.zip" "$name" > /dev/null
-            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+            7z a "dist/$name.zip" "$name" > /dev/null
           else
-            tar czf "$name.tar.gz" "$name"
-            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+            tar czf "dist/$name.tar.gz" "$name"
           fi
-      - name: Release notes from CHANGELOG.md
-        shell: bash
-        run: |
-          awk -v tag="## ${GITHUB_REF_NAME}" '$0==tag{on=1;next} /^## /{on=0} on' CHANGELOG.md > release-notes.md
-          echo "" >> release-notes.md
-          echo "Unsigned builds. Windows SmartScreen and macOS Gatekeeper will warn the first time you open them." >> release-notes.md
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: ${{ env.ASSET }}
-          body_path: release-notes.md
-          generate_release_notes: true
+          name: osprey-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # The only job that may write to the repository. It runs GitHub's own
+  # tools and nothing else.
+  publish:
+    name: publish
+    if: github.ref_type == 'tag'
+    needs: [notes, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach the files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.notes.outputs.tag }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # It was made on the website, which is what started this.
+            gh release upload "$TAG" dist/osprey-* --clobber
+            gh release edit "$TAG" --notes-file dist/release-notes.md
+          else
+            gh release create "$TAG" dist/osprey-* --verify-tag \
+              --title "BM Osprey ${TAG#v}" --notes-file dist/release-notes.md
+          fi
