@@ -1,5 +1,8 @@
 //! Cookies and logins belong to one site. A playlist can name pieces, keys
 //! and sound on any other server, and those must never get them.
+//!
+//! The other server is 127.0.0.2, which macOS does not have by itself.
+#![cfg(not(target_os = "macos"))]
 
 use std::sync::{Arc, Mutex};
 
@@ -79,8 +82,7 @@ fn leaked(log: &Log) -> Vec<String> {
     log.iter().filter(|l| l.contains("mine")).cloned().collect()
 }
 
-/// 127.0.0.2 is another host than 127.0.0.1. Linux answers on both.
-#[cfg(target_os = "linux")]
+/// 127.0.0.2 is another host than 127.0.0.1. Linux and Windows answer on both.
 #[tokio::test]
 async fn a_playlist_cannot_send_cookies_to_another_server() {
     let (other, other_log) = server("127.0.0.2", |p| match p {
@@ -114,7 +116,6 @@ async fn a_playlist_cannot_send_cookies_to_another_server() {
     assert_eq!(leaked(&home_log).len(), 2, "its own site still gets them");
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn neither_a_check_nor_a_redirect_sends_them_on() {
     let (other, other_log) = server("127.0.0.2", |p| match p {
@@ -153,7 +154,6 @@ async fn neither_a_check_nor_a_redirect_sends_them_on() {
 
 /// What the app does: it knows the site the secrets are for, and looks up
 /// the cookies for any other one, as the browser would.
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn another_site_gets_its_own_cookies_and_each_folder_is_looked_up_once() {
     let (other, other_log) = server("127.0.0.2", |_| vec![1; 10]).await;
