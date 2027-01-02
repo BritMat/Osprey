@@ -394,3 +394,24 @@ async fn joined_pieces_are_gone_and_not_fetched_again() {
         assert_eq!(asked.load(Ordering::SeqCst), 100);
     }
 }
+
+/// Pages are read in the encoding they say they have, and one that never
+/// ends is given up on.
+#[tokio::test]
+async fn a_page_keeps_its_letters_and_has_an_end() {
+    let base = server(|a| match a.path.as_str() {
+        "/old" => (
+            200,
+            "Content-Type: text/html; charset=windows-1251\r\n".into(),
+            b"<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>".to_vec(),
+        ),
+        _ => (200, String::new(), vec![b'a'; 40 << 20]),
+    })
+    .await;
+    let client = build_client(&RequestOptions::default()).unwrap();
+    let load = osprey_core::textmode::load_page;
+    let (_, text) = load(&client, &format!("{base}/old")).await.unwrap();
+    assert_eq!(text, "<p>\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}</p>");
+    let e = load(&client, &format!("{base}/big")).await.unwrap_err();
+    assert!(e.to_string().contains("32 MB"), "{e}");
+}

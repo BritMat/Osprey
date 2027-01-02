@@ -157,7 +157,7 @@ async fn fetch_text(client: &Client, url: &str) -> Result<String> {
             url: url.to_string(),
         });
     }
-    Ok(response.text().await?)
+    crate::client::text(response).await
 }
 
 /// Saves a download and returns its SHA-256. `on` hears how far it got.

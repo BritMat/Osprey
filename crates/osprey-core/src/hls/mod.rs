@@ -21,7 +21,7 @@ pub use parser::{
     parse, pick_audio, pick_variant, MasterPlaylist, MediaPlaylist, Playlist, Segment,
 };
 
-use crate::client::{content_range, ensure_success, text_up_to, Client, Clients};
+use crate::client::{content_range, ensure_success, Client, Clients};
 use crate::disk;
 use crate::error::{Error, Result};
 use crate::progress::{Progress, ProgressFn, Unit};
@@ -69,8 +69,6 @@ pub struct HlsOutput {
     pub audio: Option<PathBuf>,
 }
 
-/// The most a playlist may weigh. A long one is a few megabytes.
-pub(crate) const MAX_PLAYLIST: usize = 32 * 1024 * 1024;
 /// The most a key or an init section may weigh.
 const MAX_SMALL: usize = 64 * 1024 * 1024;
 
@@ -79,7 +77,7 @@ const MAX_SMALL: usize = 64 * 1024 * 1024;
 pub async fn load(client: &Client, url: &str) -> Result<(Playlist, Url)> {
     let resp = ensure_success(client.get(url).await.send().await?)?;
     let base = resp.url().clone();
-    let text = text_up_to(resp, MAX_PLAYLIST).await?;
+    let text = crate::client::text(resp).await?;
     Ok((parse(&text, &base)?, base))
 }
 

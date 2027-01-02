@@ -310,7 +310,7 @@ pub async fn load_page(client: &Client, location: &str) -> Result<(Url, String)>
     }
     let resp = crate::client::ensure_success(client.get(location).await.send().await?)?;
     let url = resp.url().clone();
-    Ok((url, resp.text().await?))
+    Ok((url, crate::client::text(resp).await?))
 }
 
 #[cfg(test)]

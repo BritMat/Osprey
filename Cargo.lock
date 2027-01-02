@@ -2853,6 +2853,7 @@ dependencies = [
  "base64 0.23.1",
  "cbc",
  "dirs",
+ "encoding_rs",
  "futures",
  "hex",
  "hickory-resolver",

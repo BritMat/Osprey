@@ -375,20 +375,45 @@ pub(crate) fn content_range(resp: &Response) -> Option<(u64, Option<u64>)> {
     Some((start, size.trim().parse().ok()))
 }
 
-/// Reads an answer as text, up to `max` bytes. A playlist or a page is
-/// small. Something that is not, or never ends, must not fill the memory.
-pub(crate) async fn text_up_to(mut resp: Response, max: usize) -> Result<String> {
+/// The most a playlist, a page, a script or a filter list may weigh. A
+/// long one is a few megabytes.
+const MAX_TEXT: usize = 32 * 1024 * 1024;
+
+/// Reads an answer as text, in the encoding it says it has. One that is too
+/// big for a text, or never ends, must not fill the memory.
+pub(crate) async fn text(mut resp: Response) -> Result<String> {
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
         body.extend_from_slice(&chunk);
-        if body.len() > max {
+        if body.len() > MAX_TEXT {
             return Err(Error::Parse(format!(
-                "{} is too big to be a playlist or a page",
-                resp.url()
+                "{} sent more than {} MB where a text was expected",
+                resp.url(),
+                MAX_TEXT >> 20
             )));
         }
     }
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    let named = resp.headers().get(reqwest::header::CONTENT_TYPE);
+    Ok(decode(&body, named.and_then(|v| v.to_str().ok())))
+}
+
+/// Text in the encoding its content type names, or else the page itself
+/// does near its start, as older pages do. Everything else is UTF-8.
+fn decode(body: &[u8], content_type: Option<&str>) -> String {
+    use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
+    let named = |text: &str| {
+        let at = text.to_ascii_lowercase().find("charset")? + "charset".len();
+        let name = text.get(at..)?.trim_start().strip_prefix('=')?;
+        let name = name.trim_start_matches([' ', '"', '\'']);
+        let end = name.find(|c: char| !c.is_ascii_alphanumeric() && !"-_.:".contains(c));
+        Encoding::for_label(&name.as_bytes()[..end.unwrap_or(name.len())])
+    };
+    let start = String::from_utf8_lossy(&body[..body.len().min(1024)]);
+    let encoding = content_type.and_then(named).or_else(|| {
+        // It could be read, so it is not UTF-16 whatever it says.
+        named(&start).filter(|e| *e != UTF_16LE && *e != UTF_16BE)
+    });
+    encoding.unwrap_or(UTF_8).decode(body).0.into_owned()
 }
 
 /// Turns a non 2xx response into a readable error.
@@ -401,5 +426,33 @@ pub fn ensure_success(resp: Response) -> Result<Response> {
             status: status.as_u16(),
             url: resp.url().to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_are_read_in_the_encoding_they_name() {
+        let hello = b"\xcf\xf0\xe8\xe2\xe5\xf2";
+        let russian = "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}";
+        let header = Some("text/html; Charset=\"windows-1251\"");
+        assert_eq!(decode(hello, header), russian);
+        let page = [b"<meta charset='windows-1251'><p>".as_slice(), hello].concat();
+        assert!(decode(&page, Some("text/html")).ends_with(russian));
+        // The server's word counts more than the page's.
+        let page = "<meta charset=latin1>\u{d15}".as_bytes();
+        assert!(decode(page, Some("text/html; charset=utf-8")).ends_with('\u{d15}'));
+        for odd in [
+            "charset",
+            "charset=",
+            "charset=no-such",
+            "<meta charset=utf-16>",
+        ] {
+            assert_eq!(decode(odd.as_bytes(), Some("text/html")), odd);
+        }
+        let list = "#EXTM3U\n\u{d15}";
+        assert_eq!(decode(list.as_bytes(), None), list);
     }
 }

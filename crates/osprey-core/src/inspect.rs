@@ -208,7 +208,7 @@ async fn inspect_hls(
     // Playlists are small, but fetch the whole thing if the peek cut it.
     let text = if cut {
         let resp = crate::client::ensure_success(client.get(url).await.send().await?)?;
-        crate::client::text_up_to(resp, hls::MAX_PLAYLIST).await?
+        crate::client::text(resp).await?
     } else {
         String::from_utf8_lossy(first).into_owned()
     };

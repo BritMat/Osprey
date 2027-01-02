@@ -307,9 +307,8 @@ pub async fn update_lists(client: &Client, home: &Path) -> Result<Vec<ListUpdate
 }
 
 async fn download_list(client: &Client, url: &str) -> Result<String> {
-    let text = ensure_success(client.get(url).await.send().await?)?
-        .text()
-        .await?;
+    let resp = ensure_success(client.get(url).await.send().await?)?;
+    let text = crate::client::text(resp).await?;
     // Guard against captive portals and error pages saved as lists.
     let head = text
         .trim_start()

@@ -430,9 +430,8 @@ impl Store {
                 continue;
             }
             let address = url.split('#').next().unwrap_or(url);
-            let text = ensure_success(client.get(address).await.send().await?)?
-                .text()
-                .await?;
+            let resp = ensure_success(client.get(address).await.send().await?)?;
+            let text = crate::client::text(resp).await?;
             let sha256 = sha256_hex(&text);
             if pinned_sha256(url).is_some_and(|want| want != sha256) {
                 return Err(Error::Unsupported(format!(
@@ -605,9 +604,7 @@ pub async fn fetch_text(client: &Client, url: &str) -> Result<String> {
             "a script can only be installed from a web address".into(),
         ));
     }
-    Ok(ensure_success(client.get(parsed).await.send().await?)?
-        .text()
-        .await?)
+    crate::client::text(ensure_success(client.get(parsed).await.send().await?)?).await
 }
 
 #[cfg(test)]

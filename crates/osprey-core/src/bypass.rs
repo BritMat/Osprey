@@ -178,7 +178,7 @@ pub async fn bypass(opts: &RequestOptions, url: &str, max_hops: usize) -> Result
         if !is_html {
             break;
         }
-        let body = resp.text().await.unwrap_or_default();
+        let body = crate::client::text(resp).await.unwrap_or_default();
 
         let found = meta_refresh_target(&body)
             .map(|t| (t, Step::MetaRefresh))
@@ -456,8 +456,7 @@ pub async fn ask_bypass_vip(
         .send()
         .await
         .map_err(|e| format!("could not reach bypass.vip: {e}"))?;
-    let body = resp
-        .text()
+    let body = crate::client::text(resp)
         .await
         .map_err(|e| format!("could not read the answer from bypass.vip: {e}"))?;
     read_bypass_vip_answer(&body)
