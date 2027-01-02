@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
+use crate::client::Client;
 use crate::error::{Error, Result};
 
 const YTDLP_RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
@@ -147,8 +148,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String> {
-    let response = client.get(url).send().await?;
+async fn fetch_text(client: &Client, url: &str) -> Result<String> {
+    let response = client.get(url).await.send().await?;
     let status = response.status();
     if !status.is_success() {
         return Err(Error::Status {
@@ -161,12 +162,12 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String> {
 
 /// Saves a download and returns its SHA-256. `on` hears how far it got.
 async fn download(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     to: &Path,
     on: &(dyn Fn(u64, Option<u64>) + Send + Sync),
 ) -> Result<String> {
-    let mut response = client.get(url).send().await?;
+    let mut response = client.get(url).await.send().await?;
     let status = response.status();
     if !status.is_success() {
         return Err(Error::Status {
@@ -222,7 +223,7 @@ fn make_runnable(_path: &Path) -> Result<()> {
 }
 
 async fn install(
-    client: &reqwest::Client,
+    client: &Client,
     dir: &Path,
     src: &Source,
     on: &(dyn Fn(Fetching) + Send + Sync),
@@ -306,14 +307,14 @@ pub fn installed(home: &Path) -> bool {
     sources().iter().all(|s| dir.join(&s.binary).is_file())
 }
 
-pub async fn refresh(home: &Path, client: &reqwest::Client, force: bool) -> Vec<Report> {
+pub async fn refresh(home: &Path, client: &Client, force: bool) -> Vec<Report> {
     refresh_with(home, client, force, &|_| {}).await
 }
 
 /// `refresh`, telling `on` how each download is coming along.
 pub async fn refresh_with(
     home: &Path,
-    client: &reqwest::Client,
+    client: &Client,
     force: bool,
     on: &(dyn Fn(Fetching) + Send + Sync),
 ) -> Vec<Report> {
@@ -457,7 +458,7 @@ mod tests {
     #[tokio::test]
     async fn installs_then_updates_only_when_the_release_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let client = reqwest::Client::new();
+        let client = Client::from(reqwest::Client::new());
 
         let (base, hits) =
             serve(vec![("/file", b"one".to_vec()), ("/sums", listing(b"one"))]).await;
@@ -492,7 +493,7 @@ mod tests {
         ])
         .await;
         let err = install(
-            &reqwest::Client::new(),
+            &reqwest::Client::new().into(),
             dir.path(),
             &source(&base, false),
             &|_| {},
@@ -514,7 +515,7 @@ mod tests {
         ])
         .await;
         assert!(install(
-            &reqwest::Client::new(),
+            &reqwest::Client::new().into(),
             dir.path(),
             &source(&base, false),
             &|_| {}
@@ -541,7 +542,7 @@ mod tests {
         let archive = zip_with("tool", b"program");
         let (base, _) = serve(vec![("/sums", listing(&archive)), ("/file", archive)]).await;
         install(
-            &reqwest::Client::new(),
+            &reqwest::Client::new().into(),
             dir.path(),
             &source(&base, true),
             &|_| {},
@@ -558,7 +559,7 @@ mod tests {
         let archive = zip_with("../../evil", b"x");
         let (base, _) = serve(vec![("/sums", listing(&archive)), ("/file", archive)]).await;
         assert!(install(
-            &reqwest::Client::new(),
+            &reqwest::Client::new().into(),
             dir.path(),
             &source(&base, true),
             &|_| {}

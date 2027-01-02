@@ -410,6 +410,7 @@ async fn one_download_spreads_over_several_tor_circuits() {
         clients
             .pick(i)
             .get(format!("http://cdn.invalid/seg{i}.ts"))
+            .await
             .send()
             .await
             .unwrap();

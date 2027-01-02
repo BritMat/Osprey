@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::fs::{self, OpenOptions};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
-use crate::client::{ensure_success, Clients};
+use crate::client::{ensure_success, Client, Clients};
 use crate::error::{Error, Result};
 use crate::names::Leftover;
 use crate::probe::ProbeInfo;
@@ -383,7 +383,7 @@ async fn segmented(
 
 #[allow(clippy::too_many_arguments)]
 async fn fetch_part(
-    client: reqwest::Client,
+    client: Client,
     url: String,
     part_path: PathBuf,
     idx: usize,
@@ -435,7 +435,7 @@ async fn fetch_part(
 
 #[allow(clippy::too_many_arguments)]
 async fn fetch_range(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     part_path: &Path,
     idx: usize,
@@ -448,6 +448,7 @@ async fn fetch_range(
     let resp = ensure_success(
         client
             .get(url)
+            .await
             .header(RANGE, format!("bytes={from}-{end}"))
             .send()
             .await?,
@@ -524,13 +525,13 @@ async fn flush(
 /// parts or does not say how big the file is. There is no way to ask such a
 /// server for the rest of a file, so this always starts at the beginning.
 async fn whole(
-    client: &reqwest::Client,
+    client: &Client,
     info: &ProbeInfo,
     part_path: &Path,
     progress: ProgressFn,
     limit: Option<&crate::limit::SpeedLimit>,
 ) -> Result<()> {
-    let resp = ensure_success(client.get(&info.final_url).send().await?)?;
+    let resp = ensure_success(client.get(&info.final_url).await.send().await?)?;
     let mut file = fs::File::create(part_path).await?;
     progress(Progress::Start {
         label: "download".into(),

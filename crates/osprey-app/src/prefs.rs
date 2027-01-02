@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use osprey_core::filter::{self, ListUpdate, DEFAULT_LISTS, USER_RULES_FILE};
 use osprey_core::privacy::{Privacy, Route};
-use osprey_core::{tools, ytdlp, Filters, RequestOptions};
+use osprey_core::{tools, ytdlp, Client, Filters, RequestOptions};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -273,7 +273,7 @@ pub async fn reload_filters(app: &AppHandle) {
 }
 
 /// A client that leaves through the same route as the tabs.
-fn route_client(app: &AppHandle) -> Res<reqwest::Client> {
+fn route_client(app: &AppHandle) -> Res<Client> {
     let st = app.state::<AppState>();
     let opts = RequestOptions {
         privacy: Privacy {

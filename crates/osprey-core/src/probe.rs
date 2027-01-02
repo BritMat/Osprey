@@ -4,7 +4,7 @@ use reqwest::header::{
 use reqwest::StatusCode;
 use serde::Serialize;
 
-use crate::client::ensure_success;
+use crate::client::{ensure_success, Client};
 use crate::detect::{classify, MediaKind};
 use crate::error::Result;
 
@@ -30,12 +30,17 @@ pub struct ProbeInfo {
 /// request is used instead of HEAD because many CDNs answer HEAD badly.
 /// The first bytes also show what the content really is: players often
 /// serve playlists from addresses like `/source` with a generic type.
-pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ProbeInfo> {
-    let first = client.get(url).header(RANGE, "bytes=0-511").send().await?;
+pub async fn probe(client: &Client, url: &str) -> Result<ProbeInfo> {
+    let first = client
+        .get(url)
+        .await
+        .header(RANGE, "bytes=0-511")
+        .send()
+        .await?;
     // Some servers reject range requests outright (416 for empty files,
     // 400/403 on fussy CDNs). Ask again the plain way before giving up.
     let resp = match first.status().as_u16() {
-        400 | 403 | 416 | 501 => ensure_success(client.get(url).send().await?)?,
+        400 | 403 | 416 | 501 => ensure_success(client.get(url).await.send().await?)?,
         _ => ensure_success(first)?,
     };
     let status = resp.status();

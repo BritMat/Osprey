@@ -133,7 +133,7 @@ pub async fn bypass(opts: &RequestOptions, url: &str, max_hops: usize) -> Result
             continue;
         }
 
-        let resp = match client.get(current.clone()).send().await {
+        let resp = match client.get(current.clone()).await.send().await {
             Ok(r) => r,
             Err(e) => {
                 note = Some(format!("stopped, could not open {current}: {e}"));
@@ -450,6 +450,7 @@ pub async fn ask_bypass_vip(
     let client = crate::client::build_client(opts).map_err(|e| e.to_string())?;
     let resp = client
         .get(fallback.endpoint)
+        .await
         .query(&[("url", link)])
         .header("x-api-key", fallback.key)
         .send()

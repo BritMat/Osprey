@@ -709,7 +709,7 @@ async fn scripts_update_from_their_own_address_and_keep_require_files() {
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path());
-    let client = reqwest::Client::new();
+    let client: osprey_core::Client = reqwest::Client::new().into();
     let text = String::from_utf8(script("1.0")).unwrap();
     let id = store.install(&client, &text, None).await.unwrap().id;
 
@@ -969,7 +969,7 @@ async fn whole_file_tracks_are_read_in_pieces_from_their_index() {
         files.insert(format!("/norange{path}"), body);
     }
     let addr = serve(files).await;
-    let client = reqwest::Client::new();
+    let client: osprey_core::Client = reqwest::Client::new().into();
 
     let (listed, _) = dash::load(&client, &format!("http://{addr}/dash/out.mpd"))
         .await

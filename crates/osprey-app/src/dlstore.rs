@@ -36,12 +36,6 @@ fn path(home: &Path) -> PathBuf {
     home.join("downloads.json")
 }
 
-fn is_secret(header: &str) -> bool {
-    ["cookie", "authorization", "proxy-authorization"]
-        .iter()
-        .any(|h| header.eq_ignore_ascii_case(h))
-}
-
 /// Only what may be written, see above.
 pub fn trim(items: Vec<Saved>) -> Vec<Saved> {
     let mut items: Vec<Saved> = items
@@ -58,7 +52,9 @@ pub fn trim(items: Vec<Saved>) -> Vec<Saved> {
                 s.job.site.clear();
             }
             if let Some(spec) = &mut s.spec {
-                spec.req.sent.retain(|(k, _)| !is_secret(k));
+                spec.req
+                    .sent
+                    .retain(|(k, _)| !osprey_core::client::is_secret(k));
                 spec.req.tab_label = None;
             }
             s

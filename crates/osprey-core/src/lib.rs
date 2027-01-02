@@ -68,7 +68,7 @@ fn work_dir(parent: &Path, url: &str) -> PathBuf {
 }
 
 pub use bypass::{bypass, Bypassed};
-pub use client::{build_client, RequestOptions};
+pub use client::{build_client, Client, CookieLookup, RequestOptions};
 pub use detect::{classify, scan_text, FoundMedia, MediaKind};
 pub use direct::DirectOptions;
 pub use error::{Error, Result};

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use futures::StreamExt;
 use osprey_core::userscript::{self, Installed, Loaded, Store};
-use osprey_core::{MediaKind, RequestOptions};
+use osprey_core::{Client, MediaKind, RequestOptions};
 use reqwest::header::{HeaderMap, CONTENT_TYPE, LOCATION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -497,7 +497,7 @@ async fn fetch_following(
     item: &Installed,
     tab: u32,
     page: Option<String>,
-    client: &reqwest::Client,
+    client: &Client,
     method: reqwest::Method,
     a: &XhrArgs,
     body: Option<Vec<u8>>,
@@ -515,7 +515,7 @@ async fn fetch_following(
         if !may_connect(app, item, &host, page.as_deref()).await {
             return Err(format!("{host} is not allowed for this script"));
         }
-        let mut req = client.request(method.clone(), url.clone());
+        let mut req = client.request(method.clone(), &url).await;
         let same_host = first_host.as_deref() == Some(host.as_str());
         let mut has_cookie = false;
         for (name, value) in &a.headers {
@@ -1087,7 +1087,7 @@ pub fn emit_scripts(app: &AppHandle) {
     emit_ui(app, "scripts", view(app));
 }
 
-fn client_for(app: &AppHandle) -> Res<reqwest::Client> {
+fn client_for(app: &AppHandle) -> Res<Client> {
     let st = app.state::<AppState>();
     let opts = RequestOptions {
         privacy: osprey_core::Privacy {

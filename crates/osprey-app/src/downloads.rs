@@ -865,10 +865,10 @@ impl Manager {
             });
             // Read again each time: cookies, the route and the download
             // style may all have changed since the last run.
-            let cookies = player::download_cookies(app, &spec.req).await;
+            let cookies = Some(player::cookies(app, &spec.req));
             let (gateway, how) = crate::download_setup(app);
             let mut opts =
-                player::fetch_options(&spec.req, &cookies, gateway, spec.out_dir.clone(), how);
+                player::fetch_options(&spec.req, cookies, gateway, spec.out_dir.clone(), how);
             opts.direct.limit = Some(self.limit.clone());
             opts.hls.limit = Some(self.limit.clone());
 

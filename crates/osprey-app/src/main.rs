@@ -1511,6 +1511,13 @@ fn download_item(
     ))
 }
 
+/// True for a private tab. A tab that is gone counts as one, so nothing of
+/// the normal profile is used for it.
+fn tab_is_private(st: &AppState, tab: u32) -> bool {
+    let tabs = st.tabs.lock().expect("tabs");
+    tabs.map.get(&tab).is_none_or(|t| t.private)
+}
+
 /// True when this tab, or the whole browser, is private.
 fn is_private(st: &AppState, tab: Option<u32>) -> bool {
     let always = st.settings.lock().expect("settings").always_private;
@@ -1687,6 +1694,7 @@ async fn media_preview(
         .find(|m| m.url == url)
         .ok_or("that media is no longer listed")?;
     let target = item.target(format.as_deref())?;
+    let private = tab_is_private(&st, tab);
     let identity = st
         .identity
         .lock()
@@ -1700,7 +1708,7 @@ async fn media_preview(
         page: item.page.clone(),
         identity,
         tab_label: Some(label_of(tab)),
-        private: false,
+        private,
         title: None,
         max_height: None,
         sent: target.sent,
@@ -1710,8 +1718,8 @@ async fn media_preview(
         track: None,
         ext: None,
     };
-    let cookies = player::cookies_for(&app, &req).await;
-    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = Some(player::cookies(&app, &req));
+    let opts = player::player_request(&req, cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     // DASH plays through HLS playlists made from its manifest.
     if target.kind == MediaKind::Dash {
@@ -1760,13 +1768,7 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         .media
         .thumb_page(tab, &url)
         .ok_or("not a picture of this page")?;
-    let private = st
-        .tabs
-        .lock()
-        .expect("tabs")
-        .map
-        .get(&tab)
-        .is_some_and(|t| t.private);
+    let private = tab_is_private(&st, tab);
     let identity = st
         .identity
         .lock()
@@ -1790,8 +1792,8 @@ async fn media_thumb(app: AppHandle, tab: u32, url: String) -> Res<String> {
         track: None,
         ext: None,
     };
-    let cookies = player::cookies_for(&app, &req).await;
-    let opts = player::player_request(&req, &cookies, st.gateway.proxy_url());
+    let cookies = Some(player::cookies(&app, &req));
+    let opts = player::player_request(&req, cookies, st.gateway.proxy_url());
     let client = osprey_core::build_client(&opts).map_err(|e| e.to_string())?;
     Ok(st.preview.open_image(client, &url))
 }

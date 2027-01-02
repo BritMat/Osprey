@@ -21,7 +21,7 @@ pub use parser::{
     parse, pick_audio, pick_variant, MasterPlaylist, MediaPlaylist, Playlist, Segment,
 };
 
-use crate::client::{ensure_success, Clients};
+use crate::client::{ensure_success, Client, Clients};
 use crate::error::{Error, Result};
 use crate::progress::{Progress, ProgressFn, Unit};
 
@@ -70,14 +70,14 @@ pub struct HlsOutput {
 
 /// Downloads and parses a playlist. Returns the URL after redirects too,
 /// since relative segment paths resolve against it.
-pub async fn load(client: &reqwest::Client, url: &str) -> Result<(Playlist, Url)> {
-    let resp = ensure_success(client.get(url).send().await?)?;
+pub async fn load(client: &Client, url: &str) -> Result<(Playlist, Url)> {
+    let resp = ensure_success(client.get(url).await.send().await?)?;
     let base = resp.url().clone();
     let text = resp.text().await?;
     Ok((parse(&text, &base)?, base))
 }
 
-async fn load_media(client: &reqwest::Client, url: &Url) -> Result<MediaPlaylist> {
+async fn load_media(client: &Client, url: &Url) -> Result<MediaPlaylist> {
     match load(client, url.as_str()).await?.0 {
         Playlist::Media(m) => Ok(m),
         Playlist::Master(_) => Err(Error::Parse(format!(
@@ -173,7 +173,7 @@ pub async fn download(
 struct KeyCache(Arc<Mutex<HashMap<Url, [u8; 16]>>>);
 
 impl KeyCache {
-    async fn get(&self, client: &reqwest::Client, uri: &Url, retries: u32) -> Result<[u8; 16]> {
+    async fn get(&self, client: &Client, uri: &Url, retries: u32) -> Result<[u8; 16]> {
         let mut map = self.0.lock().await;
         if let Some(k) = map.get(uri) {
             return Ok(*k);
@@ -219,7 +219,7 @@ pub(crate) fn decrypt(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<
 }
 
 async fn fetch_bytes(
-    client: &reqwest::Client,
+    client: &Client,
     uri: &Url,
     range: Option<parser::ByteRange>,
     retries: u32,
@@ -233,7 +233,7 @@ async fn fetch_bytes(
 type OnChunk<'a> = &'a (dyn Fn(u64) -> futures::future::BoxFuture<'static, ()> + Send + Sync);
 
 async fn fetch_counted(
-    client: &reqwest::Client,
+    client: &Client,
     uri: &Url,
     range: Option<parser::ByteRange>,
     retries: u32,
@@ -241,7 +241,7 @@ async fn fetch_counted(
 ) -> Result<Vec<u8>> {
     let mut attempt = 0;
     loop {
-        let mut req = client.get(uri.clone());
+        let mut req = client.get(uri).await;
         if let Some(r) = range {
             req = req.header(RANGE, r.header_value());
         }
@@ -285,7 +285,7 @@ fn content_range_start(resp: &reqwest::Response) -> Option<u64> {
 /// nothing that was fetched. The rest is only appended when the server
 /// sends exactly the bytes asked for. Otherwise the piece starts over.
 async fn fetch_to_file(
-    client: &reqwest::Client,
+    client: &Client,
     uri: &Url,
     range: Option<parser::ByteRange>,
     part: &Path,
@@ -308,7 +308,7 @@ async fn fetch_to_file(
         // The bytes to ask for: the rest of the piece.
         let start = range.map_or(0, |r| r.offset) + have;
         let end = range.map(|r| r.offset + r.length - 1);
-        let mut req = client.get(uri.clone());
+        let mut req = client.get(uri).await;
         if have > 0 || range.is_some() {
             let value = match end {
                 Some(end) => format!("bytes={start}-{end}"),
@@ -666,7 +666,7 @@ mod tests {
         let part = dir.path().join("000000.part");
         std::fs::write(&part, &body()[..400]).unwrap();
         let (url, seen) = piece_server(body(), true).await;
-        let client = reqwest::Client::new();
+        let client = Client::from(reqwest::Client::new());
         fetch_to_file(&client, &url, None, &part, 0, &quiet)
             .await
             .unwrap();
@@ -684,7 +684,7 @@ mod tests {
             offset: 100,
             length: 300,
         };
-        let client = reqwest::Client::new();
+        let client = Client::from(reqwest::Client::new());
         fetch_to_file(&client, &url, Some(range), &part, 0, &quiet)
             .await
             .unwrap();
@@ -704,7 +704,7 @@ mod tests {
         // Not even the right bytes: it must not be kept.
         std::fs::write(&part, vec![9u8; 400]).unwrap();
         let (url, seen) = piece_server(body(), false).await;
-        let client = reqwest::Client::new();
+        let client = Client::from(reqwest::Client::new());
         fetch_to_file(&client, &url, None, &part, 0, &quiet)
             .await
             .unwrap();
@@ -736,7 +736,7 @@ mod tests {
         let big: Vec<u8> = (0..300 * 1024u32).map(|i| (i % 253) as u8).collect();
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("000003.part");
-        let client = reqwest::Client::new();
+        let client = Client::from(reqwest::Client::new());
 
         // Stopped the way a pause stops it: the future is dropped.
         let url = stalling_server(big.clone()).await;

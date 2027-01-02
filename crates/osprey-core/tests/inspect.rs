@@ -169,7 +169,7 @@ fn skip(v: Verdict) -> String {
 #[tokio::test]
 async fn hls_lists_every_quality_with_size() {
     let addr = serve(site()).await;
-    let c = reqwest::Client::new();
+    let c: osprey_core::Client = reqwest::Client::new().into();
     let m = media(
         inspect(&c, &format!("http://{addr}/api/source/playlist"))
             .await
@@ -189,7 +189,7 @@ async fn hls_lists_every_quality_with_size() {
 #[tokio::test]
 async fn files_are_checked_by_their_bytes() {
     let addr = serve(site()).await;
-    let c = reqwest::Client::new();
+    let c: osprey_core::Client = reqwest::Client::new().into();
     let m = media(
         inspect(&c, &format!("http://{addr}/v/episode.mp4"))
             .await
@@ -206,7 +206,7 @@ async fn files_are_checked_by_their_bytes() {
 #[tokio::test]
 async fn junk_is_dropped_with_a_reason() {
     let addr = serve(site()).await;
-    let c = reqwest::Client::new();
+    let c: osprey_core::Client = reqwest::Client::new().into();
     let r = skip(
         inspect(&c, &format!("http://{addr}/player/_TPL_.mp4"))
             .await
@@ -279,7 +279,7 @@ async fn dash_lists_every_quality_with_size() {
         ),
     ]);
     let addr = serve(site).await;
-    let c = reqwest::Client::new();
+    let c: osprey_core::Client = reqwest::Client::new().into();
 
     let m = media(
         inspect(&c, &format!("http://{addr}/api/manifest"))

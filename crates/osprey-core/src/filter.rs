@@ -16,7 +16,7 @@ use adblock::request::Request;
 use adblock::Engine;
 use serde::Serialize;
 
-use crate::client::ensure_success;
+use crate::client::{ensure_success, Client};
 use crate::detect::MediaKind;
 use crate::error::{Error, Result};
 
@@ -262,7 +262,7 @@ pub struct ListUpdate {
 /// Downloads every list in [`DEFAULT_LISTS`] into `<home>/filters`. A list
 /// that fails keeps its previous copy, so one bad mirror never leaves you
 /// without filters.
-pub async fn update_lists(client: &reqwest::Client, home: &Path) -> Result<Vec<ListUpdate>> {
+pub async fn update_lists(client: &Client, home: &Path) -> Result<Vec<ListUpdate>> {
     let dir = filters_dir(home);
     tokio::fs::create_dir_all(&dir).await?;
     ensure_user_rules_file(&dir)?;
@@ -306,8 +306,8 @@ pub async fn update_lists(client: &reqwest::Client, home: &Path) -> Result<Vec<L
     Ok(report)
 }
 
-async fn download_list(client: &reqwest::Client, url: &str) -> Result<String> {
-    let text = ensure_success(client.get(url).send().await?)?
+async fn download_list(client: &Client, url: &str) -> Result<String> {
+    let text = ensure_success(client.get(url).await.send().await?)?
         .text()
         .await?;
     // Guard against captive portals and error pages saved as lists.

@@ -15,6 +15,7 @@ use lol_html::html_content::ContentType;
 use lol_html::{element, rewrite_str, RewriteStrSettings, Selector};
 use url::Url;
 
+use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::filter::{Filters, RequestKind};
 use crate::percent_decode;
@@ -298,7 +299,7 @@ fn restore_links(lines: &mut [String]) {
 }
 
 /// Loads a page over HTTP, or from a local file path.
-pub async fn load_page(client: &reqwest::Client, location: &str) -> Result<(Url, String)> {
+pub async fn load_page(client: &Client, location: &str) -> Result<(Url, String)> {
     let path = std::path::Path::new(location);
     if !location.contains("://") && path.exists() {
         let abs = std::fs::canonicalize(path)?;
@@ -307,7 +308,7 @@ pub async fn load_page(client: &reqwest::Client, location: &str) -> Result<(Url,
         let text = String::from_utf8_lossy(&tokio::fs::read(&abs).await?).into_owned();
         return Ok((url, text));
     }
-    let resp = crate::client::ensure_success(client.get(location).send().await?)?;
+    let resp = crate::client::ensure_success(client.get(location).await.send().await?)?;
     let url = resp.url().clone();
     Ok((url, resp.text().await?))
 }

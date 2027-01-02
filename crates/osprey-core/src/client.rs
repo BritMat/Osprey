@@ -1,15 +1,31 @@
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use reqwest::Response;
+use futures::future::BoxFuture;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, COOKIE};
+use reqwest::{Method, RequestBuilder, Response};
+use tokio::sync::Mutex;
+use url::Url;
 
 use crate::error::{Error, Result};
 
 pub const DEFAULT_USER_AGENT: &str = concat!("BM-Osprey/", env!("CARGO_PKG_VERSION"));
 
+/// Looks up the cookies a browser would send to an address, empty for none.
+pub type CookieLookup = Arc<dyn Fn(Url) -> BoxFuture<'static, String> + Send + Sync>;
+
+/// Headers that prove who somebody is. They only ever go to the site they
+/// were given to, see [`Client`].
+pub fn is_secret(name: &str) -> bool {
+    ["cookie", "authorization", "proxy-authorization"]
+        .iter()
+        .any(|s| name.eq_ignore_ascii_case(s))
+}
+
 /// Extra request settings, mostly for sites that check the Referer,
 /// cookies or the user agent before serving media.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RequestOptions {
     pub headers: Vec<(String, String)>,
     pub user_agent: Option<String>,
@@ -19,6 +35,23 @@ pub struct RequestOptions {
     /// In Tor mode, the circuit to use. Different values get different
     /// Tor circuits (Tor isolates streams by SOCKS login).
     pub circuit: Option<String>,
+    /// The address the cookies and login in `headers` are for. Without it
+    /// that is the first address asked for.
+    pub secrets_for: Option<String>,
+    /// Finds the cookies for every other address.
+    pub cookies: Option<CookieLookup>,
+}
+
+impl std::fmt::Debug for RequestOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Names only: a cookie must not end up in a log.
+        let headers: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("RequestOptions")
+            .field("headers", &headers)
+            .field("user_agent", &self.user_agent)
+            .field("privacy", &self.privacy)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RequestOptions {
@@ -41,26 +74,162 @@ pub fn parse_header_line(line: &str) -> Option<(String, String)> {
     Some((k.to_string(), v.trim().to_string()))
 }
 
-pub fn build_client(opts: &RequestOptions) -> Result<reqwest::Client> {
-    builder(opts)?.build().map_err(Into::into)
+/// The client every request goes through.
+///
+/// A playlist can name pieces, keys and sound on any server, and one client
+/// fetches them all. So cookies and logins are not fixed on the client, as
+/// its other headers are: each request gets the ones that belong to the
+/// site it goes to, or none. When a site redirects somewhere else, reqwest
+/// takes them off by itself.
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    secrets: Option<Arc<Secrets>>,
+}
+
+struct Secrets {
+    headers: Vec<(HeaderName, HeaderValue)>,
+    home: OnceLock<Url>,
+    lookup: Option<CookieLookup>,
+    /// Cookies found so far, by folder: a stream's pieces share one.
+    found: Mutex<HashMap<String, Option<HeaderValue>>>,
+}
+
+/// Folders remembered per client. A stream uses a handful.
+const MAX_FOUND: usize = 200;
+
+impl Secrets {
+    async fn for_url(&self, url: &Url) -> Vec<(HeaderName, HeaderValue)> {
+        let home = self.home.get_or_init(|| url.clone());
+        // A cookie given to https is not sent over plain http.
+        let safe = url.scheme() == home.scheme() || url.scheme() == "https";
+        let (host, home_host) = (url.host_str(), home.host_str());
+        let at_home = host.is_some() && host == home_host && safe;
+        let mut out = if at_home {
+            self.headers.clone()
+        } else {
+            Vec::new()
+        };
+        if out.iter().any(|(k, _)| k == COOKIE) {
+            return out;
+        }
+        let Some(lookup) = &self.lookup else {
+            if at_home {
+                return out;
+            }
+            // Typed by hand, without saying which hosts a cookie is for. A
+            // host below its own is the one guess worth making: that is
+            // where sites often keep their media.
+            let below = safe
+                && match (host, home_host) {
+                    (Some(h), Some(own)) => {
+                        own.contains('.')
+                            && home.domain().is_some()
+                            && h.strip_suffix(own).is_some_and(|rest| rest.ends_with('.'))
+                    }
+                    _ => false,
+                };
+            let cookies = self.headers.iter().filter(|(k, _)| below && k == COOKIE);
+            return cookies.cloned().collect();
+        };
+        let mut folder = url.clone();
+        folder.set_query(None);
+        folder.set_fragment(None);
+        if let Ok(mut parts) = folder.path_segments_mut() {
+            parts.pop();
+        }
+        let mut found = self.found.lock().await;
+        if found.len() >= MAX_FOUND {
+            found.clear();
+        }
+        let cookie = match found.get(folder.as_str()) {
+            Some(known) => known.clone(),
+            None => {
+                let text = lookup(url.clone()).await;
+                let value = HeaderValue::from_str(&text).ok().filter(|v| !v.is_empty());
+                found.insert(folder.to_string(), value.clone());
+                value
+            }
+        };
+        out.extend(cookie.map(|v| (COOKIE, v)));
+        out
+    }
+}
+
+impl From<reqwest::Client> for Client {
+    fn from(http: reqwest::Client) -> Self {
+        Self {
+            http,
+            secrets: None,
+        }
+    }
+}
+
+impl Client {
+    pub async fn get(&self, url: impl AsRef<str>) -> RequestBuilder {
+        self.request(Method::GET, url).await
+    }
+
+    pub async fn request(&self, method: Method, url: impl AsRef<str>) -> RequestBuilder {
+        let mut req = self.http.request(method, url.as_ref());
+        if let (Some(secrets), Ok(url)) = (&self.secrets, Url::parse(url.as_ref())) {
+            for (name, value) in secrets.for_url(&url).await {
+                req = req.header(name, value);
+            }
+        }
+        req
+    }
+}
+
+pub fn build_client(opts: &RequestOptions) -> Result<Client> {
+    with_secrets(builder(opts)?, opts)
 }
 
 /// A client that reports redirects instead of following them. The link
 /// bypasser uses it to record every hop.
-pub fn build_client_no_redirect(opts: &RequestOptions) -> Result<reqwest::Client> {
-    builder(opts)?
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(Into::into)
+pub fn build_client_no_redirect(opts: &RequestOptions) -> Result<Client> {
+    let b = builder(opts)?.redirect(reqwest::redirect::Policy::none());
+    with_secrets(b, opts)
+}
+
+fn header_pair(name: &str, value: &str) -> Result<(HeaderName, HeaderValue)> {
+    let n = HeaderName::from_bytes(name.as_bytes())
+        .map_err(|e| Error::Unsupported(format!("bad header name '{name}': {e}")))?;
+    let v = HeaderValue::from_str(value)
+        .map_err(|e| Error::Unsupported(format!("bad header value for '{name}': {e}")))?;
+    Ok((n, v))
+}
+
+fn with_secrets(b: reqwest::ClientBuilder, opts: &RequestOptions) -> Result<Client> {
+    let mut headers = Vec::new();
+    for (k, v) in opts.headers.iter().filter(|(k, _)| is_secret(k)) {
+        let (name, mut value) = header_pair(k, v)?;
+        value.set_sensitive(true);
+        headers.retain(|(n, _)| *n != name);
+        headers.push((name, value));
+    }
+    let home = OnceLock::new();
+    if let Some(u) = opts.secrets_for.as_deref().and_then(|u| Url::parse(u).ok()) {
+        let _ = home.set(u);
+    }
+    let some = !headers.is_empty() || opts.cookies.is_some();
+    Ok(Client {
+        http: b.build()?,
+        secrets: some.then(|| {
+            Arc::new(Secrets {
+                headers,
+                home,
+                lookup: opts.cookies.clone(),
+                found: Mutex::default(),
+            })
+        }),
+    })
 }
 
 fn builder(opts: &RequestOptions) -> Result<reqwest::ClientBuilder> {
     let mut headers = HeaderMap::new();
-    for (k, v) in &opts.headers {
-        let name = HeaderName::from_bytes(k.as_bytes())
-            .map_err(|e| Error::Unsupported(format!("bad header name '{k}': {e}")))?;
-        let value = HeaderValue::from_str(v)
-            .map_err(|e| Error::Unsupported(format!("bad header value for '{k}': {e}")))?;
+    for (k, v) in opts.headers.iter().filter(|(k, _)| !is_secret(k)) {
+        let (name, value) = header_pair(k, v)?;
         headers.insert(name, value);
     }
     let privacy = &opts.privacy;
@@ -126,14 +295,14 @@ fn builder(opts: &RequestOptions) -> Result<reqwest::ClientBuilder> {
 /// one. In Tor mode with several circuits, each client uses its own Tor
 /// circuit, so parallel connections do not share one slow path.
 #[derive(Clone)]
-pub struct Clients(std::sync::Arc<Vec<reqwest::Client>>);
+pub struct Clients(Arc<Vec<Client>>);
 
 impl Clients {
     /// The client for connection or segment number `i`.
-    pub fn pick(&self, i: usize) -> &reqwest::Client {
+    pub fn pick(&self, i: usize) -> &Client {
         &self.0[i % self.0.len()]
     }
-    pub fn first(&self) -> &reqwest::Client {
+    pub fn first(&self) -> &Client {
         &self.0[0]
     }
     pub fn len(&self) -> usize {
@@ -144,15 +313,15 @@ impl Clients {
     }
 }
 
-impl From<&reqwest::Client> for Clients {
-    fn from(c: &reqwest::Client) -> Self {
-        Self(std::sync::Arc::new(vec![c.clone()]))
+impl From<&Client> for Clients {
+    fn from(c: &Client) -> Self {
+        Self(Arc::new(vec![c.clone()]))
     }
 }
 
-impl From<reqwest::Client> for Clients {
-    fn from(c: reqwest::Client) -> Self {
-        Self(std::sync::Arc::new(vec![c]))
+impl From<Client> for Clients {
+    fn from(c: Client) -> Self {
+        Self(Arc::new(vec![c]))
     }
 }
 
@@ -193,7 +362,7 @@ pub fn build_clients(opts: &RequestOptions) -> Result<Clients> {
         o.circuit = Some(format!("osprey-{tag}-{i}"));
         v.push(build_client(&o)?);
     }
-    Ok(Clients(std::sync::Arc::new(v)))
+    Ok(Clients(Arc::new(v)))
 }
 
 /// Turns a non 2xx response into a readable error.

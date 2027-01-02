@@ -17,6 +17,7 @@
 use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use serde::Serialize;
 
+use crate::client::Client;
 use crate::dash;
 use crate::detect::MediaKind;
 use crate::error::{Error, Result};
@@ -97,9 +98,10 @@ fn base(url: &str, kind: MediaKind, ct: Option<String>) -> MediaInfo {
 
 /// Looks at what `url` really is. `client` should carry the page's
 /// cookies, referrer and user agent, as many servers refuse otherwise.
-pub async fn inspect(client: &reqwest::Client, url: &str) -> Result<Verdict> {
+pub async fn inspect(client: &Client, url: &str) -> Result<Verdict> {
     let resp = client
         .get(url)
+        .await
         .header(RANGE, format!("bytes=0-{}", PEEK - 1))
         .send()
         .await?;
@@ -186,7 +188,7 @@ pub async fn inspect(client: &reqwest::Client, url: &str) -> Result<Verdict> {
 }
 
 async fn inspect_hls(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     first: &[u8],
     total: Option<u64>,
@@ -194,7 +196,7 @@ async fn inspect_hls(
 ) -> Result<Verdict> {
     // Playlists are small, but fetch the whole thing if the peek cut it.
     let text = if total.is_some_and(|t| t > first.len() as u64) {
-        crate::client::ensure_success(client.get(url).send().await?)?
+        crate::client::ensure_success(client.get(url).await.send().await?)?
             .text()
             .await?
     } else {
@@ -257,7 +259,7 @@ async fn inspect_hls(
 }
 
 async fn inspect_dash(
-    client: &reqwest::Client,
+    client: &Client,
     url: &str,
     first: &[u8],
     total: Option<u64>,
