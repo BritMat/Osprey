@@ -92,11 +92,14 @@ In the BM Osprey folder (`%APPDATA%\bm-osprey` on Windows):
 
 - `browser.json`, your settings. A saved bypass.vip key is in it as plain
   text. Moving it to the system's own password store is planned (roadmap
-  v0.6).
+  v0.6). When it cannot be read, a copy is kept as `browser.json.bad`.
 - `browser-profile`, the web engine's data for normal tabs: cookies, cache
   and site storage. Private tabs use the engine's own private mode and
   keep nothing there.
 - The tabs to reopen on start. Private tabs are never saved.
+- `running.lock` and `running.json`, which let a second start hand its web
+  addresses to the browser that already runs. The second one holds a port
+  on this computer and a random word that is new at every start.
 - `tools` (yt-dlp and Deno), `filters` (the lists and your own rules),
   user scripts and their saved values.
 - Logs: a crash log, and a diagnostic log only when you turn it on.
@@ -111,6 +114,10 @@ In the BM Osprey folder (`%APPDATA%\bm-osprey` on Windows):
   when it carries on. The newest 200 finished ones are kept. Downloads
   from private tabs are never written. Settings, Downloads has a switch
   (Remember the list), and turning it off deletes the file.
+
+On Windows a finished file is marked as coming from the web, as every
+browser does, so Windows warns before it runs a program. The mark says
+nothing about the address.
 
 Next to a file that is still downloading there is a small `.osprey.json`
 with its address, size and version, so the rest can be added later. It is

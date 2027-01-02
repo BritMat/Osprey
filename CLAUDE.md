@@ -31,7 +31,12 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
   `inspect.rs` (checks a candidate with the server: qualities, size,
   resolution, length, junk filtering), `hls/` (playlist parser and piece
   downloader, AES, missing-piece tolerance), `direct.rs` (multi
-  connection file download with resume), `names.rs` (a running download
+  connection file download with resume. A free connection takes half of what
+  the slowest has left, `Shared::next`), `client.rs` (the one way to make a
+  request: `client.get(url).await` adds only the cookies and logins that
+  belong to that address, so never put them in default headers. `text()`
+  reads an answer with a size limit), `disk.rs` (`write_whole` for every
+  list and settings file, `settle` before a note says bytes are there), `names.rs` (a running download
   holds its file name and its pieces folder, so two never write into one),
   `limit.rs` (shared speed limit),
   `gateway.rs` (local SOCKS gateway every tab and download goes through:
@@ -57,6 +62,10 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
     (identity, headers, cookies), `src/dlstore.rs` the list kept between
     runs (`downloads.json`, never cookies, never private downloads),
     `src/partmap.rs` which parts have arrived, in 96 cells
+  - `src/instance.rs` one copy per data folder, a second start hands over
+    its addresses. Probes skip it. `src/sleep.rs` which tabs may sleep,
+    `src/openwith.rs` opening files with other programs and the mark of the
+    web
   - `src/preview.rs` local preview server for the panel's player, and for
     card pictures (`/i/`, images only, nothing else is fetched)
   - `src/prefs.rs` the settings page: what it shows and changes, export
@@ -79,6 +88,8 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
     can float over it: hide it or move it down with the `layout` command.
     `newtab.html` is also the private start page, where it travels inside
     a `data:` address, so no hash sign may appear in it
+- `docs/what-can-fail.md` what can go wrong, scored, and what stops it. Add
+  to it when a new kind of failure turns up.
 - `dev.bat` the Windows dev tool, `RUN-CHECKS.bat` makes a results zip.
 - `scripts/dev_server.py` local test server with Range support.
 - `scripts/measure.py` measures downloads (next to curl, aria2, ffmpeg) and
@@ -108,6 +119,14 @@ It was called BM Fetch until 12 Nov 2026. The old names still work for now:
 - `dev fast` or `cargo build --profile fast` is a release style build in
   `target\\fast`, for testing when C: is short of space. Ship from `--release`.
 - Before every commit: fmt, clippy with `-D warnings`, and all tests must pass.
+- CI uses the Rust version in `ci.yml` (`RUST`), and the newest once a week.
+- The Windows code can be checked on Linux, no Windows needed. Install
+  `gcc-mingw-w64-x86-64` and `rustup target add x86_64-pc-windows-gnu`, then
+  `cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`.
+  It only checks, it runs nothing.
+- A release: raise the version in `Cargo.toml` and `tauri.conf.json`, write
+  `## vX.Y.Z` in `CHANGELOG.md`, merge, then push the tag or publish it on
+  the website. `release.yml` stops when they do not agree.
 
 The dev profile uses `debug = "line-tables-only"` and dependencies build
 without debug info, and dev.bat picks CARGO_BUILD_JOBS from free memory.
@@ -235,6 +254,20 @@ fast, v0.9 browser comforts, v1.0 ready for everyone.
 Out of scope: anything that removes DRM (Widevine and similar).
 
 ## Known gaps
+
+- The January 2027 check (`docs/what-can-fail.md`) ran in the real app on
+  Linux only. On Windows `openwith.rs`, the sound question in `sleep.rs`
+  and ffmpeg without a window are compiled, and the mark of the web is
+  tested by CI, but nobody has looked at any of it there.
+- A tab with typed text in a frame of another site can still go to sleep,
+  and on macOS one that plays sound (WKWebView has no way to ask).
+- On Linux `on_navigation` is called for frames too, so a frame that goes
+  to another address resets the tab's list of scripts and stops a save the
+  page itself is making.
+- A power cut in the middle of a download was not staged, only the order of
+  the writes is right.
+- Each piece of a stream is put on the disk before the next note, which
+  cost up to 0.2 s in a 4 s download here. Not measured on a hard drive.
 
 - The December 2026 rebuild (downloads that survive a restart, the
   downloads page, the quick bar, the new tab page) ran in the real app on

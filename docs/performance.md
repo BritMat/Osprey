@@ -19,8 +19,9 @@ compared when they are found. On Linux with no screen it runs the app under
   from a local server, with `osprey get` next to curl, aria2 and ffmpeg.
   First at full speed, which shows how much CPU each tool needs. Then with
   every connection held to 4 MB/s, the way many real servers treat each
-  connection, which shows what parallel connections bring. The fastest of
-  two runs counts.
+  connection, which shows what parallel connections bring. Then the file
+  once more with one connection in eight at an eighth of that, which shows
+  whether a slow one holds up the rest. The fastest of two runs counts.
 - **The app.** Time from start to a usable window (`OSPREY_TIMING=1` makes
   the app print it), memory of the app and its web engine processes, and
   CPU while idle over 10 s. With the new tab page, with 1, 5 and 10 live
@@ -32,6 +33,34 @@ compared when they are found. On Linux with no screen it runs the app under
 The numbers depend on the machine. Compare runs from the same machine only.
 
 ## Results
+
+### 2 Jan 2027, Linux cloud machine (parts that split again)
+
+x86_64, 2 cores. The version before (`e172e64`, `main`) was measured right
+before the new one (`4db4a5a`), on the same machine. File 64 MB, stream 60 s
+of 720p, the fastest of three runs.
+
+| Server | What | Before | After | aria2 |
+|---|---|---|---|---|
+| full speed | file | 0.11 s | 0.16 s | 0.21 s |
+| full speed | HLS | 1.27 s | 1.46 s | - |
+| full speed | DASH | 1.22 s | 1.28 s | - |
+| 4 MB/s per connection | file | 1.98 s | 1.99 s | 2.03 s |
+| 4 MB/s per connection | HLS | 4.15 s | 4.20 s | - |
+| 4 MB/s per connection | DASH | 3.89 s | 4.12 s | - |
+| the same, 1 in 8 much slower | file | 15.53 s | 3.03 s | 3.60 s |
+
+- A free connection takes half of what the slowest one has left. On a server
+  where the eight connections ran between 1 and 6 MB/s, a 128 MB file went
+  from 16.7 s to 5.9 s.
+- The small losses at full speed are the price of a power cut that cannot
+  hurt: the bytes have to reach the disk before the notes about them. That
+  depends on the disk, and an old hard drive may need more. Not measured.
+- CPU and memory stayed the same. The start takes 1.04 to 1.09 s and memory
+  with 10 tabs is 1080 MB, both as on 30 Dec.
+- The test server of `measure.py` used to leave one of eight connections
+  out now and then, which then came a second later. Older numbers for the
+  held server can be up to a second too high.
 
 ### 30 Dec 2026, Linux cloud machine (the rebuild)
 
